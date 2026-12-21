@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  ArrowLeft,
   Boxes,
   Calculator,
   ChevronDown,
@@ -31,6 +30,7 @@ import {
   Trash2,
   UserCircle2,
   Wrench,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_FREE_ENTITLEMENTS,
@@ -368,14 +368,17 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const [habitProfile, setHabitProfile] = useState<HabitProfile>(() => loadHabitProfile());
   const insights = useMemo(() => deriveLearnedInsights(habitProfile), [habitProfile]);
 
-  const [nav, setNav] = useState<NavSection>(initialNav);
-  const [profileTab, setProfileTab] = useState<'general' | 'security' | 'cancel'>('general');
+  const [nav, setNav] = useState<NavSection>(initialNav === 'settings' || initialNav === 'profile' ? 'overview' : initialNav);
+  const [settingsModalOpen, setSettingsModalOpen] = useState<boolean>(initialNav === 'settings' || initialNav === 'profile');
+  const [settingsTab, setSettingsTab] = useState<'account' | 'security' | 'ai' | 'privacy' | 'cancel'>(
+    initialNav === 'settings' ? 'ai' : 'account',
+  );
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const openProfileSection = (tab: 'general' | 'security' | 'cancel') => {
-    setProfileTab(tab);
-    setNav('profile');
+  const openSettingsModal = (tab: 'account' | 'security' | 'ai' | 'privacy' | 'cancel') => {
+    setSettingsTab(tab);
+    setSettingsModalOpen(true);
     setProfileMenuOpen(false);
   };
 
@@ -396,6 +399,15 @@ export const StartScreen: React.FC<StartScreenProps> = ({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [profileMenuOpen]);
+
+  useEffect(() => {
+    if (!settingsModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSettingsModalOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [settingsModalOpen]);
   const [profFullName, setProfFullName] = useState(studioSession?.user?.fullName || '');
   const [profCompany, setProfCompany] = useState(studioSession?.org?.name || '');
   const [profPhone, setProfPhone] = useState(studioSession?.user?.phone || '');
@@ -783,7 +795,6 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             {!sidebarCollapsed && <span className="start-nav-text">Open Local File...</span>}
           </button>
           {navBtn('cloud', 'Cloud Drive', <Cloud size={16} />)}
-          {navBtn('settings', 'Settings & Privacy', <Settings size={16} />)}
         </div>
 
         <input
@@ -814,25 +825,21 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               {nav === 'marketplace' && 'Open B2B Supply Marketplace'}
               {nav === 'rfq' && 'Customer-Reviewed RFQ & Orders'}
               {nav === 'cloud' && 'Cloud Drive'}
-              {nav === 'profile' && 'โปรไฟล์ & จัดการบัญชี'}
-              {nav === 'settings' && 'Settings, Privacy & Diagnostics'}
             </h1>
             <p className="start-subtitle">
               Free, unlimited barcode &amp; RFID label studio — your data stays yours.
             </p>
           </div>
           <div className="start-actions-row">
-            {nav !== 'profile' && (
-              <div className="start-search">
-                <Search size={15} color="#64748b" />
-                <input
-                  type="text"
-                  placeholder="Search templates, sizes, recent..."
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </div>
-            )}
+            <div className="start-search">
+              <Search size={15} color="#64748b" />
+              <input
+                type="text"
+                placeholder="Search templates, sizes, recent..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
             <button
               type="button"
               className="btn-primary"
@@ -857,7 +864,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     className="sa-topbar-profile"
                     aria-haspopup="menu"
                     aria-expanded={profileMenuOpen}
-                    aria-label="เปิดเมนูโปรไฟล์และบัญชี"
+                    aria-label="เปิดเมนูโปรไฟล์และการตั้งค่า"
                     onClick={() => setProfileMenuOpen((open) => !open)}
                   >
                     <span className="sa-topbar-avatar">
@@ -874,26 +881,30 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
                   {profileMenuOpen && (
                     <div className="sa-profile-popover" role="menu">
-                      <div className="sa-popover-head">
+                      <div className="sa-popover-header">
                         <div className="sa-popover-identity">
                           <span className="sa-popover-avatar">
                             {getUserInitials(studioSession.user.fullName, studioSession.user.email)}
                           </span>
                           <div style={{ minWidth: 0, flex: 1 }}>
-                            <div className="sa-quota-user">{studioSession.user.fullName}</div>
-                            <div className="sa-quota-email">{studioSession.org?.name}</div>
-                            <div className="sa-quota-email" style={{ fontSize: 10.5 }}>{studioSession.user.email}</div>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <div className="sa-quota-user">{studioSession.user.fullName}</div>
+                              <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`} style={{ flexShrink: 0 }}>
+                                {ent.planCode}
+                              </span>
+                            </div>
+                            <div className="sa-quota-email">{studioSession.user.email}</div>
                           </div>
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, fontWeight: 600, color: '#334155' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 500, color: '#64748b' }}>
                             <span>Saved Labels</span>
-                            <span className="tabular-nums">
+                            <span className="tabular-nums" style={{ fontWeight: 600, color: '#334155' }}>
                               {effectiveUsed} / {ent.maxLabels === -1 ? '∞' : ent.maxLabels}
                             </span>
                           </div>
                           {ent.maxLabels > 0 && (
-                            <div className="sa-quota-bar">
+                            <div className="sa-quota-bar" style={{ height: 4 }}>
                               <div
                                 className="sa-quota-fill"
                                 style={{
@@ -906,22 +917,6 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="sa-menu-item"
-                        onClick={() => openProfileSection('general')}
-                      >
-                        <UserCircle2 size={15} /> ข้อมูลส่วนตัวและบริษัท
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="sa-menu-item"
-                        onClick={() => openProfileSection('security')}
-                      >
-                        <ShieldCheck size={15} /> เปลี่ยนรหัสผ่าน &amp; ความปลอดภัย
-                      </button>
                       {ent.planCode === 'FREE' && onRequestUpgrade && (
                         <button
                           type="button"
@@ -938,10 +933,26 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       <button
                         type="button"
                         role="menuitem"
-                        className="sa-menu-item danger"
-                        onClick={() => openProfileSection('cancel')}
+                        className="sa-menu-item"
+                        onClick={() => openSettingsModal('account')}
                       >
-                        <Trash2 size={15} /> ยกเลิกสมาชิก (สำรอง 10 วัน)
+                        <UserCircle2 size={15} /> โปรไฟล์ &amp; บัญชี
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="sa-menu-item"
+                        onClick={() => openSettingsModal('ai')}
+                      >
+                        <Settings size={15} /> การตั้งค่า (Settings)
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="sa-menu-item"
+                        onClick={() => openSettingsModal('security')}
+                      >
+                        <ShieldCheck size={15} /> ความปลอดภัย &amp; รหัสผ่าน
                       </button>
                       {onSignOut && (
                         <>
@@ -949,13 +960,13 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           <button
                             type="button"
                             role="menuitem"
-                            className="sa-menu-item"
+                            className="sa-menu-item danger"
                             onClick={() => {
                               setProfileMenuOpen(false);
                               onSignOut();
                             }}
                           >
-                            <LogOut size={15} /> ออกจากระบบ (Sign Out)
+                            <LogOut size={15} /> ออกจากระบบ
                           </button>
                         </>
                       )}
@@ -963,16 +974,55 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   )}
                 </>
               ) : (
-                onOpenAuth && (
+                <>
                   <button
                     type="button"
                     className="sa-topbar-profile"
-                    onClick={onOpenAuth}
+                    aria-haspopup="menu"
+                    aria-expanded={profileMenuOpen}
+                    aria-label="เปิดเมนู Local Workspace"
+                    onClick={() => setProfileMenuOpen((open) => !open)}
                   >
                     <span className="sa-topbar-avatar guest">L</span>
-                    <span className="sa-topbar-name">Local · เข้าสู่ระบบ</span>
+                    <span className="sa-topbar-name">Local Workspace</span>
+                    <ChevronDown size={14} color="#64748b" />
                   </button>
-                )
+
+                  {profileMenuOpen && (
+                    <div className="sa-profile-popover" role="menu">
+                      <div className="sa-popover-header">
+                        <div className="sa-popover-identity">
+                          <span className="sa-popover-avatar guest">L</span>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="sa-quota-user">Local Workspace</div>
+                            <div className="sa-quota-email">ใช้งานบนเครื่อง (ยังไม่ซิงค์)</div>
+                          </div>
+                        </div>
+                      </div>
+                      {onOpenAuth && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="sa-menu-item"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            onOpenAuth();
+                          }}
+                        >
+                          <UserCircle2 size={15} color="#008cd2" /> เข้าสู่ระบบ / สมัครสมาชิกฟรี
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="sa-menu-item"
+                        onClick={() => openSettingsModal('ai')}
+                      >
+                        <Settings size={15} /> การตั้งค่า (Settings)
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -1820,453 +1870,527 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           </section>
         )}
 
-        {nav === 'profile' && (
-          <section className="start-section">
-            {studioSession?.mode !== 'account' || !studioSession.user ? (
-              <div className="sa-profile-card" style={{ maxWidth: 560 }}>
-                <div className="sa-profile-head">
-                  <div>
-                    <h3>ยังไม่ได้เข้าสู่ระบบบัญชีคลาวด์</h3>
-                    <p>
-                      คุณกำลังใช้งานในโหมด Local Workspace บนเครื่องเท่านั้น เข้าสู่ระบบหรือสมัครสมาชิกฟรีเพื่อจัดการโปรไฟล์ ซิงค์ฉลาก และสำรองข้อมูลอัตโนมัติ
-                    </p>
-                  </div>
-                </div>
-                {onOpenAuth && (
-                  <div>
-                    <button type="button" className="sa-btn-primary" style={{ padding: '0 22px' }} onClick={onOpenAuth}>
-                      เข้าสู่ระบบ / สมัครสมาชิกฟรี
-                    </button>
-                  </div>
-                )}
+        </div>
+      </main>
+
+      {settingsModalOpen && (
+        <div
+          className="sa-settings-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="การตั้งค่าและบัญชี"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSettingsModalOpen(false);
+          }}
+        >
+          <div className="sa-settings-modal">
+            <aside className="sa-settings-rail" aria-label="หมวดหมู่การตั้งค่า">
+              <div className="sa-settings-rail-title">การตั้งค่า</div>
+              <button
+                type="button"
+                className={`sa-settings-nav ${settingsTab === 'account' ? 'active' : ''}`}
+                onClick={() => setSettingsTab('account')}
+              >
+                <UserCircle2 size={16} /> บัญชี &amp; โปรไฟล์
+              </button>
+              <button
+                type="button"
+                className={`sa-settings-nav ${settingsTab === 'security' ? 'active' : ''}`}
+                onClick={() => setSettingsTab('security')}
+              >
+                <ShieldCheck size={16} /> ความปลอดภัย
+              </button>
+              <button
+                type="button"
+                className={`sa-settings-nav ${settingsTab === 'ai' ? 'active' : ''}`}
+                onClick={() => setSettingsTab('ai')}
+              >
+                <Sparkles size={16} /> AI &amp; โมเดล
+              </button>
+              <button
+                type="button"
+                className={`sa-settings-nav ${settingsTab === 'privacy' ? 'active' : ''}`}
+                onClick={() => setSettingsTab('privacy')}
+              >
+                <Lock size={16} /> ความเป็นส่วนตัว
+              </button>
+              {studioSession?.mode === 'account' && studioSession.user && (
+                <>
+                  <div className="sa-settings-rail-spacer" />
+                  <button
+                    type="button"
+                    className={`sa-settings-nav danger ${settingsTab === 'cancel' ? 'active' : ''}`}
+                    onClick={() => setSettingsTab('cancel')}
+                  >
+                    <Trash2 size={16} /> ยกเลิกสมาชิก
+                  </button>
+                </>
+              )}
+            </aside>
+
+            <div className="sa-settings-body">
+              <div className="sa-settings-header">
+                <h2>
+                  {settingsTab === 'account' && 'บัญชี & โปรไฟล์'}
+                  {settingsTab === 'security' && 'ความปลอดภัย & รหัสผ่าน'}
+                  {settingsTab === 'ai' && 'AI & โมเดล'}
+                  {settingsTab === 'privacy' && 'ความเป็นส่วนตัว & ข้อมูล'}
+                  {settingsTab === 'cancel' && 'ยกเลิกสมาชิก'}
+                </h2>
+                <button
+                  type="button"
+                  className="sa-close"
+                  aria-label="ปิดหน้าต่างตั้งค่า"
+                  onClick={() => setSettingsModalOpen(false)}
+                >
+                  <X size={16} />
+                </button>
               </div>
-            ) : (
-              <div className="sa-profile-grid">
-                {/* Identity Banner */}
-                <div className="sa-profile-banner">
-                  <div className="sa-profile-banner-left">
-                    <div className="sa-profile-avatar-lg">
-                      {getUserInitials(studioSession.user.fullName, studioSession.user.email)}
-                    </div>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 17, color: '#0f172a' }}>{studioSession.user.fullName}</strong>
-                        <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
-                          {ent.planName} ({ent.planCode})
-                        </span>
+
+              <div className="sa-settings-content">
+                {settingsTab === 'account' && (
+                  studioSession?.mode !== 'account' || !studioSession.user ? (
+                    <div className="sa-profile-card">
+                      <div className="sa-profile-head">
+                        <div>
+                          <h3>ยังไม่ได้เข้าสู่ระบบบัญชีคลาวด์</h3>
+                          <p>
+                            คุณกำลังใช้งานในโหมด Local Workspace บนเครื่องเท่านั้น เข้าสู่ระบบหรือสมัครสมาชิกฟรีเพื่อจัดการโปรไฟล์ ซิงค์ฉลาก และสำรองข้อมูลอัตโนมัติ
+                          </p>
+                        </div>
                       </div>
-                      <div style={{ fontSize: 13, color: '#334155', marginTop: 2 }}>
-                        {studioSession.org?.name} · {studioSession.user.email}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 3 }}>
-                        ฉลากบนคลาวด์: <strong className="tabular-nums">{ent.usedLabels}</strong> /{' '}
-                        {ent.maxLabels === -1 ? 'ไม่จำกัด' : `${ent.maxLabels} ฉลาก`}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="sa-btn-secondary"
-                    onClick={() => setNav('overview')}
-                  >
-                    <ArrowLeft size={14} /> กลับ Overview
-                  </button>
-                </div>
-
-                {/* 3 Segmented Pill Tabs */}
-                <div className="sa-profile-tabs" role="tablist" aria-label="หมวดหมู่โปรไฟล์และบัญชี">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={profileTab === 'general'}
-                    className={`sa-profile-tab ${profileTab === 'general' ? 'active' : ''}`}
-                    onClick={() => setProfileTab('general')}
-                  >
-                    <UserCircle2 size={15} /> ข้อมูลส่วนตัว
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={profileTab === 'security'}
-                    className={`sa-profile-tab ${profileTab === 'security' ? 'active' : ''}`}
-                    onClick={() => setProfileTab('security')}
-                  >
-                    <ShieldCheck size={15} /> เปลี่ยนรหัสผ่าน
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={profileTab === 'cancel'}
-                    className={`sa-profile-tab danger ${profileTab === 'cancel' ? 'active' : ''}`}
-                    onClick={() => setProfileTab('cancel')}
-                  >
-                    <Trash2 size={15} /> ยกเลิกสมาชิก
-                  </button>
-                </div>
-
-                {/* Tab 1: Profile & Company Info */}
-                {profileTab === 'general' && (
-                <form
-                  className="sa-profile-card"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setProfMsg(null);
-                    setProfBusy(true);
-                    try {
-                      const updated = await updateStudioProfile(studioSession, {
-                        fullName: profFullName,
-                        companyName: profCompany,
-                        phone: profPhone,
-                      });
-                      onSessionUpdated?.(updated);
-                      setProfMsg({ kind: 'ok', text: 'บันทึกข้อมูลโปรไฟล์และบริษัทเรียบร้อยแล้ว' });
-                    } catch (err) {
-                      setProfMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
-                    } finally {
-                      setProfBusy(false);
-                    }
-                  }}
-                >
-                  <div className="sa-profile-head">
-                    <div>
-                      <h3>ข้อมูลส่วนตัวและบริษัท</h3>
-                      <p>จัดการชื่อผู้ติดต่อ ชื่อองค์กร และเบอร์โทรสำหรับใบเสนอราคาและซัพพอร์ต</p>
-                    </div>
-                    <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
-                      {ent.planName} ({ent.planCode})
-                    </span>
-                  </div>
-
-                  <div className="sa-grid-2">
-                    <div className="sa-field">
-                      <label htmlFor="prof-email">อีเมล (ใช้เข้าสู่ระบบ)</label>
-                      <input id="prof-email" className="sa-input" value={studioSession.user.email} readOnly disabled />
-                    </div>
-                    <div className="sa-field">
-                      <label htmlFor="prof-phone">เบอร์โทรศัพท์</label>
-                      <input
-                        id="prof-phone"
-                        className="sa-input"
-                        value={profPhone}
-                        onChange={(e) => setProfPhone(e.target.value)}
-                        placeholder="08x-xxx-xxxx"
-                      />
-                    </div>
-                    <div className="sa-field">
-                      <label htmlFor="prof-name">ชื่อ-นามสกุล</label>
-                      <input
-                        id="prof-name"
-                        className="sa-input"
-                        value={profFullName}
-                        onChange={(e) => setProfFullName(e.target.value)}
-                        required
-                      />
-                    </div>
-                    <div className="sa-field">
-                      <label htmlFor="prof-company">ชื่อบริษัท / ร้านค้า</label>
-                      <input
-                        id="prof-company"
-                        className="sa-input"
-                        value={profCompany}
-                        onChange={(e) => setProfCompany(e.target.value)}
-                        required
-                      />
-                    </div>
-                  </div>
-
-                  {profMsg && (
-                    <div className={profMsg.kind === 'ok' ? 'sa-success' : 'sa-error'}>{profMsg.text}</div>
-                  )}
-
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                    {ent.planCode === 'FREE' && onRequestUpgrade && (
-                      <button
-                        type="button"
-                        className="sa-btn-green"
-                        onClick={() => onRequestUpgrade('อัปเกรดเพื่อปลดล็อกฉลากไม่จำกัด, Batch Print, AI Designer และ RFID')}
-                      >
-                        อัปเกรดแพ็กเกจ
-                      </button>
-                    )}
-                    <button type="submit" className="sa-btn-primary" style={{ height: 40, minHeight: 40, padding: '0 22px', fontSize: 13.5 }} disabled={profBusy}>
-                      {profBusy ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
-                    </button>
-                  </div>
-                </form>
-                )}
-
-                {/* Tab 2: Change Password & Security */}
-                {profileTab === 'security' && (
-                <form
-                  className="sa-profile-card"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setPwMsg(null);
-                    if (pwNew.length < 8 || !/[A-Za-z]/.test(pwNew) || !/[0-9]/.test(pwNew)) {
-                      setPwMsg({ kind: 'err', text: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข' });
-                      return;
-                    }
-                    if (pwNew !== pwConfirm) {
-                      setPwMsg({ kind: 'err', text: 'รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน' });
-                      return;
-                    }
-                    setPwBusy(true);
-                    try {
-                      const res = await changeStudioPassword(studioSession, {
-                        currentPassword: pwCurrent,
-                        newPassword: pwNew,
-                      });
-                      setPwCurrent('');
-                      setPwNew('');
-                      setPwConfirm('');
-                      setPwMsg({
-                        kind: 'ok',
-                        text: res.message + (res.revokedOtherSessions > 0 ? ` (${res.revokedOtherSessions} อุปกรณ์)` : ''),
-                      });
-                    } catch (err) {
-                      setPwMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
-                    } finally {
-                      setPwBusy(false);
-                    }
-                  }}
-                >
-                  <div className="sa-profile-head">
-                    <div>
-                      <h3>เปลี่ยนรหัสผ่าน</h3>
-                      <p>เมื่อเปลี่ยนรหัสผ่าน อุปกรณ์อื่นที่ล็อกอินค้างไว้ทั้งหมดจะถูกออกจากระบบทันที เพื่อความปลอดภัย</p>
-                    </div>
-                  </div>
-
-                  <div className="sa-security-note">
-                    <ShieldCheck size={15} style={{ flexShrink: 0 }} />
-                    <span>
-                      เซสชันปลอดภัยระดับ Post-Quantum: <strong>Remember Me 30 วัน</strong> · ตรวจสอบสิทธิ์ทุกครั้งที่เปิดแอป · เข้ารหัสรหัสผ่าน <strong>scrypt-32k + SHA3-512</strong>
-                    </span>
-                  </div>
-
-                  <div className="sa-field">
-                    <label htmlFor="pw-cur">รหัสผ่านปัจจุบัน</label>
-                    <div className="sa-input-wrap">
-                      <input
-                        id="pw-cur"
-                        type={pwShowCur ? 'text' : 'password'}
-                        className="sa-input"
-                        value={pwCurrent}
-                        onChange={(e) => setPwCurrent(e.target.value)}
-                        placeholder="กรอกรหัสผ่านปัจจุบัน"
-                        required
-                      />
-                      <button
-                        type="button"
-                        className="sa-eye-btn"
-                        onClick={() => setPwShowCur((v) => !v)}
-                        aria-label="Toggle current password"
-                      >
-                        {pwShowCur ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="sa-grid-2">
-                    <div className="sa-field">
-                      <label htmlFor="pw-new">รหัสผ่านใหม่</label>
-                      <div className="sa-input-wrap">
-                        <input
-                          id="pw-new"
-                          type={pwShowNew ? 'text' : 'password'}
-                          className="sa-input"
-                          value={pwNew}
-                          onChange={(e) => setPwNew(e.target.value)}
-                          placeholder="อย่างน้อย 8 ตัวอักษร + ตัวเลข"
-                          required
-                        />
-                        <button
-                          type="button"
-                          className="sa-eye-btn"
-                          onClick={() => setPwShowNew((v) => !v)}
-                          aria-label="Toggle new password"
-                        >
-                          {pwShowNew ? <EyeOff size={15} /> : <Eye size={15} />}
-                        </button>
-                      </div>
-                      {pwNew.length > 0 && (
-                        <div className={`sa-strength ${pwNew.length >= 8 && /[A-Za-z]/.test(pwNew) && /[0-9]/.test(pwNew) ? 'ok' : ''}`}>
-                          {pwNew.length >= 8 && /[A-Za-z]/.test(pwNew) && /[0-9]/.test(pwNew)
-                            ? '✓ รหัสผ่านแข็งแรงปลอดภัย'
-                            : 'ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข'}
+                      {onOpenAuth && (
+                        <div>
+                          <button
+                            type="button"
+                            className="sa-btn-primary"
+                            style={{ padding: '0 22px' }}
+                            onClick={() => {
+                              setSettingsModalOpen(false);
+                              onOpenAuth();
+                            }}
+                          >
+                            เข้าสู่ระบบ / สมัครสมาชิกฟรี
+                          </button>
                         </div>
                       )}
                     </div>
-                    <div className="sa-field">
-                      <label htmlFor="pw-cfm">ยืนยันรหัสผ่านใหม่</label>
-                      <div className="sa-input-wrap">
-                        <input
-                          id="pw-cfm"
-                          type={pwShowNew ? 'text' : 'password'}
-                          className="sa-input"
-                          value={pwConfirm}
-                          onChange={(e) => setPwConfirm(e.target.value)}
-                          placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
-                          required
-                        />
-                        <button
-                          type="button"
-                          className="sa-eye-btn"
-                          onClick={() => setPwShowNew((v) => !v)}
-                          aria-label="Toggle confirm new password"
-                        >
-                          {pwShowNew ? <EyeOff size={15} /> : <Eye size={15} />}
+                  ) : (
+                    <>
+                      <div className="sa-profile-banner" style={{ padding: '16px 18px' }}>
+                        <div className="sa-profile-banner-left">
+                          <div className="sa-profile-avatar-lg" style={{ width: 46, height: 46, fontSize: 16 }}>
+                            {getUserInitials(studioSession.user.fullName, studioSession.user.email)}
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <strong style={{ fontSize: 15.5, color: '#0f172a' }}>{studioSession.user.fullName}</strong>
+                              <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
+                                {ent.planName} ({ent.planCode})
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 12.5, color: '#475569', marginTop: 2 }}>
+                              {studioSession.org?.name} · {studioSession.user.email}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+                              ฉลากบนคลาวด์: <strong className="tabular-nums">{ent.usedLabels}</strong> /{' '}
+                              {ent.maxLabels === -1 ? 'ไม่จำกัด' : `${ent.maxLabels} ฉลาก`}
+                            </div>
+                          </div>
+                        </div>
+                        {ent.planCode === 'FREE' && onRequestUpgrade && (
+                          <button
+                            type="button"
+                            className="sa-btn-green"
+                            style={{ height: 34, minHeight: 34, fontSize: 12.5, padding: '0 14px' }}
+                            onClick={() => {
+                              setSettingsModalOpen(false);
+                              onRequestUpgrade('อัปเกรดเพื่อปลดล็อกฉลากไม่จำกัด, Batch Print, AI Designer และ RFID');
+                            }}
+                          >
+                            อัปเกรดแพ็กเกจ
+                          </button>
+                        )}
+                      </div>
+
+                      <form
+                        className="sa-profile-card"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          setProfMsg(null);
+                          setProfBusy(true);
+                          try {
+                            const updated = await updateStudioProfile(studioSession, {
+                              fullName: profFullName,
+                              companyName: profCompany,
+                              phone: profPhone,
+                            });
+                            onSessionUpdated?.(updated);
+                            setProfMsg({ kind: 'ok', text: 'บันทึกข้อมูลโปรไฟล์และบริษัทเรียบร้อยแล้ว' });
+                          } catch (err) {
+                            setProfMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+                          } finally {
+                            setProfBusy(false);
+                          }
+                        }}
+                      >
+                        <div className="sa-profile-head">
+                          <div>
+                            <h3>ข้อมูลส่วนตัวและบริษัท</h3>
+                            <p>จัดการชื่อผู้ติดต่อ ชื่อองค์กร และเบอร์โทรสำหรับใบเสนอราคาและซัพพอร์ต</p>
+                          </div>
+                        </div>
+
+                        <div className="sa-grid-2">
+                          <div className="sa-field">
+                            <label htmlFor="prof-email">อีเมล (ใช้เข้าสู่ระบบ)</label>
+                            <input id="prof-email" className="sa-input" value={studioSession.user.email} readOnly disabled />
+                          </div>
+                          <div className="sa-field">
+                            <label htmlFor="prof-phone">เบอร์โทรศัพท์</label>
+                            <input
+                              id="prof-phone"
+                              className="sa-input"
+                              value={profPhone}
+                              onChange={(e) => setProfPhone(e.target.value)}
+                              placeholder="08x-xxx-xxxx"
+                            />
+                          </div>
+                          <div className="sa-field">
+                            <label htmlFor="prof-name">ชื่อ-นามสกุล</label>
+                            <input
+                              id="prof-name"
+                              className="sa-input"
+                              value={profFullName}
+                              onChange={(e) => setProfFullName(e.target.value)}
+                              required
+                            />
+                          </div>
+                          <div className="sa-field">
+                            <label htmlFor="prof-company">ชื่อบริษัท / ร้านค้า</label>
+                            <input
+                              id="prof-company"
+                              className="sa-input"
+                              value={profCompany}
+                              onChange={(e) => setProfCompany(e.target.value)}
+                              required
+                            />
+                          </div>
+                        </div>
+
+                        {profMsg && (
+                          <div className={profMsg.kind === 'ok' ? 'sa-success' : 'sa-error'}>{profMsg.text}</div>
+                        )}
+
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                          <button type="submit" className="sa-btn-primary" style={{ height: 38, minHeight: 38, padding: '0 20px', fontSize: 13 }} disabled={profBusy}>
+                            {profBusy ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
+                          </button>
+                        </div>
+                      </form>
+                    </>
+                  )
+                )}
+
+                {settingsTab === 'security' && (
+                  studioSession?.mode !== 'account' || !studioSession.user ? (
+                    <div className="sa-profile-card">
+                      <div className="sa-profile-head">
+                        <div>
+                          <h3>เข้าสู่ระบบเพื่อจัดการความปลอดภัย</h3>
+                          <p>การเปลี่ยนรหัสผ่านและการจัดการเซสชันใช้งานได้สำหรับบัญชีคลาวด์เท่านั้น</p>
+                        </div>
+                      </div>
+                      {onOpenAuth && (
+                        <div>
+                          <button
+                            type="button"
+                            className="sa-btn-primary"
+                            style={{ padding: '0 22px' }}
+                            onClick={() => {
+                              setSettingsModalOpen(false);
+                              onOpenAuth();
+                            }}
+                          >
+                            เข้าสู่ระบบ / สมัครสมาชิกฟรี
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <form
+                      className="sa-profile-card"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setPwMsg(null);
+                        if (pwNew.length < 8 || !/[A-Za-z]/.test(pwNew) || !/[0-9]/.test(pwNew)) {
+                          setPwMsg({ kind: 'err', text: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข' });
+                          return;
+                        }
+                        if (pwNew !== pwConfirm) {
+                          setPwMsg({ kind: 'err', text: 'รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน' });
+                          return;
+                        }
+                        setPwBusy(true);
+                        try {
+                          const res = await changeStudioPassword(studioSession, {
+                            currentPassword: pwCurrent,
+                            newPassword: pwNew,
+                          });
+                          setPwCurrent('');
+                          setPwNew('');
+                          setPwConfirm('');
+                          setPwMsg({
+                            kind: 'ok',
+                            text: res.message + (res.revokedOtherSessions > 0 ? ` (${res.revokedOtherSessions} อุปกรณ์)` : ''),
+                          });
+                        } catch (err) {
+                          setPwMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+                        } finally {
+                          setPwBusy(false);
+                        }
+                      }}
+                    >
+                      <div className="sa-profile-head">
+                        <div>
+                          <h3>เปลี่ยนรหัสผ่าน</h3>
+                          <p>เมื่อเปลี่ยนรหัสผ่าน อุปกรณ์อื่นที่ล็อกอินค้างไว้ทั้งหมดจะถูกออกจากระบบทันที</p>
+                        </div>
+                      </div>
+
+                      <div className="sa-security-note">
+                        <ShieldCheck size={15} style={{ flexShrink: 0 }} />
+                        <span>
+                          เซสชันปลอดภัยระดับ Post-Quantum: <strong>Remember Me 30 วัน</strong> · ตรวจสอบสิทธิ์ทุกครั้งที่เปิดแอป · เข้ารหัส <strong>scrypt-32k + SHA3-512</strong>
+                        </span>
+                      </div>
+
+                      <div className="sa-field">
+                        <label htmlFor="pw-cur">รหัสผ่านปัจจุบัน</label>
+                        <div className="sa-input-wrap">
+                          <input
+                            id="pw-cur"
+                            type={pwShowCur ? 'text' : 'password'}
+                            className="sa-input"
+                            value={pwCurrent}
+                            onChange={(e) => setPwCurrent(e.target.value)}
+                            placeholder="กรอกรหัสผ่านปัจจุบัน"
+                            required
+                          />
+                          <button
+                            type="button"
+                            className="sa-eye-btn"
+                            onClick={() => setPwShowCur((v) => !v)}
+                            aria-label="Toggle current password"
+                          >
+                            {pwShowCur ? <EyeOff size={15} /> : <Eye size={15} />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="sa-grid-2">
+                        <div className="sa-field">
+                          <label htmlFor="pw-new">รหัสผ่านใหม่</label>
+                          <div className="sa-input-wrap">
+                            <input
+                              id="pw-new"
+                              type={pwShowNew ? 'text' : 'password'}
+                              className="sa-input"
+                              value={pwNew}
+                              onChange={(e) => setPwNew(e.target.value)}
+                              placeholder="อย่างน้อย 8 ตัวอักษร + ตัวเลข"
+                              required
+                            />
+                            <button
+                              type="button"
+                              className="sa-eye-btn"
+                              onClick={() => setPwShowNew((v) => !v)}
+                              aria-label="Toggle new password"
+                            >
+                              {pwShowNew ? <EyeOff size={15} /> : <Eye size={15} />}
+                            </button>
+                          </div>
+                          {pwNew.length > 0 && (
+                            <div className={`sa-strength ${pwNew.length >= 8 && /[A-Za-z]/.test(pwNew) && /[0-9]/.test(pwNew) ? 'ok' : ''}`}>
+                              {pwNew.length >= 8 && /[A-Za-z]/.test(pwNew) && /[0-9]/.test(pwNew)
+                                ? '✓ รหัสผ่านแข็งแรงปลอดภัย'
+                                : 'ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข'}
+                            </div>
+                          )}
+                        </div>
+                        <div className="sa-field">
+                          <label htmlFor="pw-cfm">ยืนยันรหัสผ่านใหม่</label>
+                          <div className="sa-input-wrap">
+                            <input
+                              id="pw-cfm"
+                              type={pwShowNew ? 'text' : 'password'}
+                              className="sa-input"
+                              value={pwConfirm}
+                              onChange={(e) => setPwConfirm(e.target.value)}
+                              placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
+                              required
+                            />
+                            <button
+                              type="button"
+                              className="sa-eye-btn"
+                              onClick={() => setPwShowNew((v) => !v)}
+                              aria-label="Toggle confirm new password"
+                            >
+                              {pwShowNew ? <EyeOff size={15} /> : <Eye size={15} />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {pwMsg && (
+                        <div className={pwMsg.kind === 'ok' ? 'sa-success' : 'sa-error'}>{pwMsg.text}</div>
+                      )}
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <button type="submit" className="sa-btn-primary" style={{ height: 38, minHeight: 38, padding: '0 20px', fontSize: 13 }} disabled={pwBusy}>
+                          {pwBusy ? 'กำลังเปลี่ยนรหัสผ่าน...' : 'อัปเดตรหัสผ่าน'}
                         </button>
                       </div>
-                    </div>
-                  </div>
-
-                  {pwMsg && (
-                    <div className={pwMsg.kind === 'ok' ? 'sa-success' : 'sa-error'}>{pwMsg.text}</div>
-                  )}
-
-                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <button type="submit" className="sa-btn-primary" style={{ height: 40, minHeight: 40, padding: '0 22px', fontSize: 13.5 }} disabled={pwBusy}>
-                      {pwBusy ? 'กำลังเปลี่ยนรหัสผ่าน...' : 'อัปเดตรหัสผ่าน'}
-                    </button>
-                  </div>
-                </form>
+                    </form>
+                  )
                 )}
 
-                {/* Tab 3: Cancel Membership (10-Day Backup Retention) */}
-                {profileTab === 'cancel' && (
-                <form
-                  className="sa-profile-card danger"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setCancelMsg(null);
-                    setCancelBusy(true);
-                    try {
-                      const res = await cancelStudioMembership(studioSession, {
-                        currentPassword: cancelPassword,
-                        confirmText: cancelConfirmText,
-                        reason: cancelReason,
-                      });
-                      setCancelPassword('');
-                      setCancelConfirmText('');
-                      setCancelReason('');
-                      onAccountCancelled?.({
-                        retentionDays: res.retentionDays,
-                        backedUpLabels: res.backedUpLabels,
-                        purgeAfter: res.purgeAfter,
-                      });
-                    } catch (err) {
-                      setCancelMsg(err instanceof Error ? err.message : String(err));
-                    } finally {
-                      setCancelBusy(false);
-                    }
-                  }}
-                >
-                  <div className="sa-profile-head">
-                    <div>
-                      <h3 style={{ color: '#991b1b' }}>ยกเลิกสมาชิก</h3>
-                      <p>
-                        หลังยกเลิก ระบบจะออกจากระบบทุกอุปกรณ์ทันทีและ{' '}
-                        <strong>สำรองข้อมูลฉลากทั้งหมดของคุณไว้เป็นเวลา 10 วัน</strong>{' '}
-                        ก่อนลบถาวร หากสมัครกลับมาหรือเข้าสู่ระบบด้วยอีเมลเดิมภายใน 10 วัน สามารถกู้คืนข้อมูลเดิมได้ทั้งหมด
-                      </p>
-                    </div>
-                    <span className="sa-badge amber" style={{ flexShrink: 0 }}>สำรอง 10 วัน</span>
-                  </div>
+                {settingsTab === 'ai' && (
+                  <AiProviderSettings aiStatus={aiStatus} onSaveConfig={onSaveAiConfig} />
+                )}
 
-                  <div className="sa-grid-2" style={{ alignItems: 'end' }}>
-                    <div className="sa-field">
-                      <label htmlFor="cnl-confirm" style={{ display: 'inline' }}>
-                        พิมพ์ <strong>DELETE</strong> เพื่อยืนยัน
-                      </label>
-                      <input
-                        id="cnl-confirm"
-                        className="sa-input"
-                        value={cancelConfirmText}
-                        onChange={(e) => setCancelConfirmText(e.target.value)}
-                        placeholder="DELETE"
-                        required
-                      />
+                {settingsTab === 'privacy' && (
+                  <div style={{ display: 'grid', gap: 12 }}>
+                    <div className="cloud-banner">
+                      <div>
+                        <strong>Privacy &amp; Data Minimization</strong>
+                        <p>Label templates, payloads, EPC/TID, internal printer IPs, and private costs remain strictly local. Telemetry is opt-in only.</p>
+                      </div>
+                      <span className="pill-badge pill-emerald">Local-First Enforced</span>
                     </div>
-                    <div className="sa-field">
-                      <label htmlFor="cnl-pw">รหัสผ่านปัจจุบัน (ยืนยันตัวตน)</label>
-                      <input
-                        id="cnl-pw"
-                        type="password"
-                        className="sa-input"
-                        value={cancelPassword}
-                        onChange={(e) => setCancelPassword(e.target.value)}
-                        placeholder="กรอกรหัสผ่านปัจจุบัน"
-                        required
-                      />
+                    <div className="cloud-banner">
+                      <div>
+                        <strong>Local Workflow Learning ({habitProfile.totalPrints} prints · {habitProfile.totalEdits} edits)</strong>
+                        <p>{insights.fastestSummary}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setHabitProfile(resetHabitProfile())}
+                      >
+                        Reset Learned Habits
+                      </button>
                     </div>
                   </div>
+                )}
 
-                  <div className="sa-field">
-                    <label htmlFor="cnl-reason">เหตุผลในการยกเลิก (ไม่บังคับ)</label>
-                    <input
-                      id="cnl-reason"
-                      className="sa-input"
-                      value={cancelReason}
-                      onChange={(e) => setCancelReason(e.target.value)}
-                      placeholder="เช่น เปลี่ยนไปใช้ระบบอื่นชั่วคราว"
-                    />
-                  </div>
-
-                  {cancelMsg && <div className="sa-error">{cancelMsg}</div>}
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 12, color: '#64748b' }}>
-                      ฉลากบนคลาวด์ที่จะสำรองไว้หากยกเลิก: <strong>{ent.usedLabels} ฉลาก</strong>
-                    </span>
-                    <button
-                      type="submit"
-                      className="sa-btn-danger"
-                      disabled={
-                        cancelBusy ||
-                        !(
-                          cancelConfirmText.trim().toUpperCase() === 'DELETE' ||
-                          cancelConfirmText.trim().toLowerCase() === studioSession.user.email.toLowerCase()
-                        )
+                {settingsTab === 'cancel' && studioSession?.mode === 'account' && studioSession.user && (
+                  <form
+                    className="sa-profile-card danger"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setCancelMsg(null);
+                      setCancelBusy(true);
+                      try {
+                        const res = await cancelStudioMembership(studioSession, {
+                          currentPassword: cancelPassword,
+                          confirmText: cancelConfirmText,
+                          reason: cancelReason,
+                        });
+                        setCancelPassword('');
+                        setCancelConfirmText('');
+                        setCancelReason('');
+                        setSettingsModalOpen(false);
+                        onAccountCancelled?.({
+                          retentionDays: res.retentionDays,
+                          backedUpLabels: res.backedUpLabels,
+                          purgeAfter: res.purgeAfter,
+                        });
+                      } catch (err) {
+                        setCancelMsg(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setCancelBusy(false);
                       }
-                    >
-                      <Trash2 size={14} />
-                      {cancelBusy ? 'กำลังยกเลิกสมาชิก...' : 'ยืนยันยกเลิกสมาชิก (สำรองข้อมูล 10 วัน)'}
-                    </button>
-                  </div>
-                </form>
+                    }}
+                  >
+                    <div className="sa-profile-head">
+                      <div>
+                        <h3 style={{ color: '#991b1b' }}>ยกเลิกสมาชิก</h3>
+                        <p>
+                          หลังยกเลิก ระบบจะออกจากระบบทุกอุปกรณ์ทันทีและ{' '}
+                          <strong>สำรองข้อมูลฉลากทั้งหมดของคุณไว้เป็นเวลา 10 วัน</strong>{' '}
+                          ก่อนลบถาวร หากสมัครกลับมาหรือเข้าสู่ระบบด้วยอีเมลเดิมภายใน 10 วัน สามารถกู้คืนข้อมูลเดิมได้ทั้งหมด
+                        </p>
+                      </div>
+                      <span className="sa-badge amber" style={{ flexShrink: 0 }}>สำรอง 10 วัน</span>
+                    </div>
+
+                    <div className="sa-grid-2" style={{ alignItems: 'end' }}>
+                      <div className="sa-field">
+                        <label htmlFor="cnl-confirm" style={{ display: 'inline' }}>
+                          พิมพ์ <strong>DELETE</strong> เพื่อยืนยัน
+                        </label>
+                        <input
+                          id="cnl-confirm"
+                          className="sa-input"
+                          value={cancelConfirmText}
+                          onChange={(e) => setCancelConfirmText(e.target.value)}
+                          placeholder="DELETE"
+                          required
+                        />
+                      </div>
+                      <div className="sa-field">
+                        <label htmlFor="cnl-pw">รหัสผ่านปัจจุบัน (ยืนยันตัวตน)</label>
+                        <input
+                          id="cnl-pw"
+                          type="password"
+                          className="sa-input"
+                          value={cancelPassword}
+                          onChange={(e) => setCancelPassword(e.target.value)}
+                          placeholder="กรอกรหัสผ่านปัจจุบัน"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="sa-field">
+                      <label htmlFor="cnl-reason">เหตุผลในการยกเลิก (ไม่บังคับ)</label>
+                      <input
+                        id="cnl-reason"
+                        className="sa-input"
+                        value={cancelReason}
+                        onChange={(e) => setCancelReason(e.target.value)}
+                        placeholder="เช่น เปลี่ยนไปใช้ระบบอื่นชั่วคราว"
+                      />
+                    </div>
+
+                    {cancelMsg && <div className="sa-error">{cancelMsg}</div>}
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 12, color: '#64748b' }}>
+                        ฉลากบนคลาวด์ที่จะสำรองไว้หากยกเลิก: <strong>{ent.usedLabels} ฉลาก</strong>
+                      </span>
+                      <button
+                        type="submit"
+                        className="sa-btn-danger"
+                        disabled={
+                          cancelBusy ||
+                          !(
+                            cancelConfirmText.trim().toUpperCase() === 'DELETE' ||
+                            cancelConfirmText.trim().toLowerCase() === studioSession.user.email.toLowerCase()
+                          )
+                        }
+                      >
+                        <Trash2 size={14} />
+                        {cancelBusy ? 'กำลังยกเลิกสมาชิก...' : 'ยืนยันยกเลิกสมาชิก (สำรองข้อมูล 10 วัน)'}
+                      </button>
+                    </div>
+                  </form>
                 )}
               </div>
-            )}
-          </section>
-        )}
-
-        {nav === 'settings' && (
-          <section className="start-section" style={{ display: 'grid', gap: 12 }}>
-            <AiProviderSettings aiStatus={aiStatus} onSaveConfig={onSaveAiConfig} />
-            <div className="cloud-banner">
-              <div>
-                <strong>Privacy &amp; Data Minimization</strong>
-                <p>Label templates, payloads, EPC/TID, internal printer IPs, and private costs remain strictly local. Telemetry is opt-in only.</p>
-              </div>
-              <span className="pill-badge pill-emerald">Local-First Enforced</span>
             </div>
-            <div className="cloud-banner">
-              <div>
-                <strong>Local Workflow Learning ({habitProfile.totalPrints} prints · {habitProfile.totalEdits} edits)</strong>
-                <p>{insights.fastestSummary}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setHabitProfile(resetHabitProfile())}
-              >
-                Reset Learned Habits
-              </button>
-            </div>
-          </section>
-        )}
+          </div>
         </div>
-      </main>
+      )}
     </div>
   );
 };
