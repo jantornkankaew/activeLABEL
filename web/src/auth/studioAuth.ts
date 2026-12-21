@@ -514,3 +514,25 @@ export async function completeOAuthLogin(payload: {
   saveStudioSession(session);
   return session;
 }
+
+export async function requestStudioPasswordReset(email: string): Promise<{
+  ok: true;
+  message: string;
+  devPreviewCode?: string;
+}> {
+  return studioFetch<{ ok: true; message: string; devPreviewCode?: string }>(
+    '/api/v2/studio/forgot-password',
+    { method: 'POST', body: { email } },
+  );
+}
+
+export async function confirmStudioPasswordReset(payload: {
+  email: string;
+  code: string;
+  newPassword: string;
+}): Promise<{ ok: true; message: string }> {
+  return studioFetch<{ ok: true; message: string }>(
+    '/api/v2/studio/reset-password',
+    { method: 'POST', body: payload },
+  );
+}

@@ -6,6 +6,15 @@ import { openErpDatabase } from './db.mjs';
 import { createErpEngine } from './erp-engine.mjs';
 import { createStudioAuthService } from './studio-auth.mjs';
 import { renderDocumentHtml } from './documents.mjs';
+import {
+  createAdminAuth,
+  createLoginGuard,
+  createRateLimiter,
+  getClientIp,
+  getCorsHeaders,
+  getSecurityHeaders,
+  logSecurityEvent,
+} from './security.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,6 +31,41 @@ const HOST =
 const db = openErpDatabase(DB_PATH);
 const engine = createErpEngine(db, { seed: true });
 const studioAuth = createStudioAuthService(db, engine, { seed: true });
+const adminAuth = createAdminAuth(db);
+const authRateLimiter = createRateLimiter({ max: 10, windowMs: 15 * 60 * 1000 });
+const apiRateLimiter = createRateLimiter({ max: 120, windowMs: 60 * 1000 });
+const loginGuard = createLoginGuard({ maxFailures: 5, lockMs: 15 * 60 * 1000 });
+
+const AUTH_PATHS = new Set([
+  '/api/v2/studio/login',
+  '/api/v2/studio/register',
+  '/api/v2/studio/forgot-password',
+  '/api/v2/studio/reset-password',
+  '/api/v2/studio/oauth/complete',
+  '/api/v2/admin/login',
+]);
+
+function isPublicApiPath(pathname) {
+  if (pathname === '/api/health') return true;
+  if (pathname === '/api/print-events' || pathname.startsWith('/api/rfq')) return true;
+  if (
+    pathname === '/api/v2/admin/login' ||
+    pathname === '/api/v2/admin/logout' ||
+    pathname === '/api/v2/admin/me'
+  ) {
+    return true;
+  }
+  if (pathname.startsWith('/api/v2/studio/') && !pathname.startsWith('/api/v2/studio/admin/')) {
+    return true;
+  }
+  return false;
+}
+
+function getBodyLimit(pathname) {
+  if (AUTH_PATHS.has(pathname)) return 64 * 1024;
+  if (pathname === '/api/v2/studio/labels') return 512 * 1024;
+  return 1024 * 1024;
+}
 
 // Background autonomous daemon
 const DAEMON_MS = 15_000;
@@ -37,33 +81,35 @@ const daemon = setInterval(() => {
 }, DAEMON_MS);
 daemon.unref();
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+function baseHeaders(req) {
+  return {
+    ...getSecurityHeaders(req),
+    ...getCorsHeaders(req),
+  };
+}
 
-function sendJson(res, status, data) {
+function writeJson(req, res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
-    ...CORS_HEADERS,
+    ...baseHeaders(req),
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(JSON.stringify(data));
 }
 
-function sendHtml(res, status, html) {
+function writeHtml(req, res, status, html) {
   res.writeHead(status, {
-    ...CORS_HEADERS,
+    ...baseHeaders(req),
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-cache',
   });
   res.end(html);
 }
 
-function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', extraHeaders = {}) {
+function writeText(req, res, status, text, contentType = 'text/plain; charset=utf-8', extraHeaders = {}) {
   res.writeHead(status, {
-    ...CORS_HEADERS,
+    ...baseHeaders(req),
     'Content-Type': contentType,
     'Cache-Control': 'no-cache',
     ...extraHeaders,
@@ -71,15 +117,18 @@ function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', 
   res.end(text);
 }
 
-function readJsonBody(req) {
+function parseJsonBody(req, maxBytes = 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 2 * 1024 * 1024) {
+      if (size > maxBytes) {
         req.destroy();
-        reject(new Error('Payload too large'));
+        const err = new Error('Payload too large');
+        err.status = 413;
+        err.code = 'PAYLOAD_TOO_LARGE';
+        reject(err);
         return;
       }
       chunks.push(chunk);
@@ -121,27 +170,27 @@ const MIME = {
   '.wasm': 'application/wasm',
 };
 
-function sendFileFromDir(res, baseDir, relPath, fallbackFile = null) {
+function sendFileFromDir(req, res, baseDir, relPath, fallbackFile = null) {
   const full = path.resolve(baseDir, `.${relPath}`);
   if (!full.startsWith(baseDir)) {
-    sendText(res, 403, 'Forbidden');
+    writeText(req, res, 403, 'Forbidden');
     return;
   }
   fs.readFile(full, (err, buf) => {
     if (err) {
       if (fallbackFile) {
         fs.readFile(path.join(baseDir, fallbackFile), (err2, buf2) => {
-          if (err2) sendText(res, 404, 'Not found');
-          else sendText(res, 200, buf2, 'text/html; charset=utf-8');
+          if (err2) writeText(req, res, 404, 'Not found');
+          else writeText(req, res, 200, buf2, 'text/html; charset=utf-8');
         });
         return;
       }
-      sendText(res, 404, 'Not found');
+      writeText(req, res, 404, 'Not found');
       return;
     }
     const ext = path.extname(full).toLowerCase();
     res.writeHead(200, {
-      ...CORS_HEADERS,
+      ...baseHeaders(req),
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
     });
@@ -149,13 +198,12 @@ function sendFileFromDir(res, baseDir, relPath, fallbackFile = null) {
   });
 }
 
-function serveStatic(res, urlPath) {
+function serveStaticWithReq(req, res, urlPath) {
   const clean = urlPath === '/' ? '/index.html' : urlPath;
 
   if (SERVE_STUDIO && fs.existsSync(STUDIO_DIST_DIR)) {
-    // ERP Control Tower mounted at /erp (with root asset aliases used by central-server/public/index.html)
     if (urlPath === '/erp' || urlPath === '/erp/') {
-      sendFileFromDir(res, PUBLIC_DIR, '/index.html');
+      sendFileFromDir(req, res, PUBLIC_DIR, '/index.html');
       return;
     }
     if (
@@ -164,22 +212,28 @@ function serveStatic(res, urlPath) {
       urlPath === '/erp/erp.css' ||
       urlPath === '/erp/app.js'
     ) {
-      sendFileFromDir(res, PUBLIC_DIR, `/${path.basename(urlPath)}`);
+      sendFileFromDir(req, res, PUBLIC_DIR, `/${path.basename(urlPath)}`);
       return;
     }
-    // activeLABEL Studio SPA mounted at /
     const hasExt = Boolean(path.extname(clean));
-    sendFileFromDir(res, STUDIO_DIST_DIR, clean, hasExt ? null : 'index.html');
+    sendFileFromDir(req, res, STUDIO_DIST_DIR, clean, hasExt ? null : 'index.html');
     return;
   }
 
-  sendFileFromDir(res, PUBLIC_DIR, clean, urlPath === '/' || !path.extname(clean) ? 'index.html' : null);
+  sendFileFromDir(req, res, PUBLIC_DIR, clean, urlPath === '/' || !path.extname(clean) ? 'index.html' : null);
 }
 
 const server = http.createServer(async (req, res) => {
   const method = req.method || 'GET';
+  const ip = getClientIp(req);
+
+  const sendJson = (_r, status, data, extraHeaders = {}) => writeJson(req, res, status, data, extraHeaders);
+  const sendHtml = (_r, status, content) => writeHtml(req, res, status, content);
+  const sendText = (_r, status, content, ct, extra) => writeText(req, res, status, content, ct, extra);
+  const serveStatic = (_r, urlPath) => serveStaticWithReq(req, res, urlPath);
+
   if (method === 'OPTIONS') {
-    res.writeHead(204, CORS_HEADERS);
+    res.writeHead(204, baseHeaders(req));
     res.end();
     return;
   }
@@ -194,8 +248,78 @@ const server = http.createServer(async (req, res) => {
 
   const pathname = decodeURIComponent(parsed.pathname);
   const query = parsed.searchParams;
+  const readJsonBody = (r) => parseJsonBody(r, getBodyLimit(pathname));
 
   try {
+    // Rate Limiting on /api/*
+    if (pathname.startsWith('/api/')) {
+      const rl = AUTH_PATHS.has(pathname)
+        ? authRateLimiter(`${ip}:${pathname}`)
+        : apiRateLimiter(ip);
+      if (!rl.allowed) {
+        logSecurityEvent(db, 'RATE_LIMIT_BLOCK', pathname, ip, `Retry-After ${rl.retryAfterSec}s`);
+        sendJson(
+          res,
+          429,
+          { ok: false, code: 'RATE_LIMITED', error: 'Too many requests. Please wait and try again.' },
+          { 'Retry-After': String(rl.retryAfterSec) },
+        );
+        return;
+      }
+    }
+
+    /* ============ ERP ADMIN AUTH ============ */
+    if (method === 'GET' && pathname === '/api/v2/admin/me') {
+      const adm = adminAuth.authenticate(req);
+      sendJson(res, 200, { ok: true, authenticated: Boolean(adm), adminEmail: adm?.adminEmail || '' });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/admin/login') {
+      const body = await readJsonBody(req);
+      const emailKey = `admin:${String(body.email || '').trim().toLowerCase()}`;
+      const lock = loginGuard.isLocked(emailKey);
+      if (lock.locked) {
+        sendJson(
+          res,
+          429,
+          { ok: false, code: 'ACCOUNT_LOCKED', error: 'Too many failed admin logins. Try again later.' },
+          { 'Retry-After': String(lock.retryAfterSec) },
+        );
+        return;
+      }
+      if (!adminAuth.verifyCredentials(body.email, body.password)) {
+        loginGuard.recordFailure(emailKey);
+        logSecurityEvent(db, 'ADMIN_LOGIN_FAIL', String(body.email || ''), ip, 'Invalid credentials');
+        sendJson(res, 401, { ok: false, code: 'INVALID_CREDENTIALS', error: 'Invalid admin email or password.' });
+        return;
+      }
+      loginGuard.recordSuccess(emailKey);
+      const sess = adminAuth.createSession(ip);
+      logSecurityEvent(db, 'ADMIN_LOGIN_SUCCESS', sess.adminEmail, ip, 'Session issued');
+      sendJson(
+        res,
+        200,
+        { ok: true, authenticated: true, adminEmail: sess.adminEmail, token: sess.token },
+        { 'Set-Cookie': adminAuth.buildSetCookie(req, sess.token) },
+      );
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/admin/logout') {
+      adminAuth.logout(req);
+      sendJson(res, 200, { ok: true }, { 'Set-Cookie': adminAuth.buildClearCookie(req) });
+      return;
+    }
+
+    // Protect ALL ERP & Studio Admin API routes behind valid Admin session
+    if (pathname.startsWith('/api/') && !isPublicApiPath(pathname)) {
+      const adm = adminAuth.authenticate(req);
+      if (!adm) {
+        sendJson(res, 401, { ok: false, code: 'ADMIN_AUTH_REQUIRED', error: 'Admin sign-in required.' });
+        return;
+      }
+    }
     /* ============ HEALTH ============ */
     if (method === 'GET' && pathname === '/api/health') {
       const cfg = engine.getAutomationConfig();
@@ -635,7 +759,50 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'POST' && pathname === '/api/v2/studio/login') {
       const body = await readJsonBody(req);
-      sendJson(res, 200, studioAuth.login(body));
+      const emailKey = String(body.email || '').trim().toLowerCase();
+      const lock = loginGuard.isLocked(emailKey);
+      if (lock.locked) {
+        sendJson(
+          res,
+          429,
+          { ok: false, code: 'ACCOUNT_LOCKED', error: 'Too many failed sign-in attempts. Please wait 15 minutes or reset your password.' },
+          { 'Retry-After': String(lock.retryAfterSec) },
+        );
+        return;
+      }
+      try {
+        const result = studioAuth.login(body);
+        loginGuard.recordSuccess(emailKey);
+        logSecurityEvent(db, 'STUDIO_LOGIN_SUCCESS', emailKey, ip, '');
+        sendJson(res, 200, result);
+      } catch (err) {
+        if (err.code === 'INVALID_CREDENTIALS') {
+          loginGuard.recordFailure(emailKey);
+          logSecurityEvent(db, 'STUDIO_LOGIN_FAIL', emailKey, ip, 'Invalid credentials');
+        }
+        throw err;
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/forgot-password') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.requestPasswordReset({ email: body.email, ip }));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/reset-password') {
+      const body = await readJsonBody(req);
+      sendJson(
+        res,
+        200,
+        studioAuth.resetPassword({
+          email: body.email,
+          code: body.code,
+          newPassword: body.newPassword,
+          ip,
+        }),
+      );
       return;
     }
 
@@ -715,6 +882,13 @@ const server = http.createServer(async (req, res) => {
     if (method === 'POST' && studioOrgMatch) {
       const body = await readJsonBody(req);
       sendJson(res, 200, studioAuth.updateOrgSubscription(studioOrgMatch[1], body));
+      return;
+    }
+
+    const studioUserResetMatch = pathname.match(/^\/api\/v2\/studio\/admin\/users\/([^/]+)\/reset-code$/);
+    if (method === 'POST' && studioUserResetMatch) {
+      const adm = adminAuth.authenticate(req);
+      sendJson(res, 200, studioAuth.adminIssueResetCode(studioUserResetMatch[1], adm?.adminEmail || 'admin', ip));
       return;
     }
 

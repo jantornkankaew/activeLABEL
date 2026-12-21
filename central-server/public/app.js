@@ -68,17 +68,28 @@ function toast(msg, kind = 'info') {
 }
 
 async function api(url, method = 'GET', body = null) {
-  const opts = { method, headers: {} };
+  const opts = { method, headers: {}, credentials: 'same-origin' };
   if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (res.status === 401 && data.code === 'ADMIN_AUTH_REQUIRED') {
+    showAdminGate(true);
+    const err = new Error(data.error || 'Admin sign-in required.');
+    err.code = 'ADMIN_AUTH_REQUIRED';
+    throw err;
+  }
   if (!res.ok || data.ok === false) {
     throw new Error(data.error || data.reason || `Request failed (${res.status})`);
   }
   return data;
+}
+
+function showAdminGate(visible) {
+  const gate = document.getElementById('adminAuthGate');
+  if (gate) gate.hidden = !visible;
 }
 
 function statusBadge(s) {
@@ -450,6 +461,7 @@ async function loadData(silent = false) {
     updateChrome();
     renderView();
   } catch (err) {
+    if (err.code === 'ADMIN_AUTH_REQUIRED') return;
     if (!silent) toast(`Load failed: ${err.message}`, 'err');
   }
 }
@@ -2320,10 +2332,26 @@ function openStudioOrgDrawer(org) {
       <div class="field full"><label>Per-Account Feature Overrides</label><div>${featHtml}</div></div>
       ${org.upgradeRequestedPlan ? `<div class="field full"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;"><input type="checkbox" id="soClearUpg" checked /> Approve &amp; clear pending upgrade request</label></div>` : ''}
     </div>
-    <div style="display:flex;gap:8px;margin-top:12px;">
+    <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center;">
       <button class="btn btn-primary" id="saveStudioOrgBtn">Save Changes</button>
-    </div>`,
+      <button type="button" class="btn btn-ghost btn-sm" id="issueResetCodeBtn">Generate 6-Digit Reset Code</button>
+    </div>
+    <div id="resetCodeBox" style="display:none;margin-top:10px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:10px 12px;font-size:13px;"></div>`,
     (body) => {
+      body.querySelector('#issueResetCodeBtn')?.addEventListener('click', async () => {
+        try {
+          const users = state.studioAdmin?.users || [];
+          const owner = users.find((u) => u.orgId === org.id && u.role === 'owner') || users.find((u) => u.orgId === org.id);
+          if (!owner) { toast('No user found for this organization', 'err'); return; }
+          const r = await api(`/api/v2/studio/admin/users/${encodeURIComponent(owner.id)}/reset-code`, 'POST', {});
+          const box = body.querySelector('#resetCodeBox');
+          box.style.display = 'block';
+          box.innerHTML = `One-time code for <b>${esc(r.email)}</b>: <code style="font-size:16px;font-weight:800;letter-spacing:0.14em;color:#0369a1;">${esc(r.resetCode)}</code><div class="card-sub" style="margin-top:3px;">Valid for 15 minutes · Share securely with the customer</div>`;
+          toast('Reset code generated', 'ok');
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      });
       body.querySelector('#saveStudioOrgBtn').addEventListener('click', async () => {
         try {
           const featuresOverride = {};
@@ -2721,8 +2749,48 @@ document.getElementById('runCycleBtn').addEventListener('click', async () => {
   catch (err) { toast(err.message, 'err'); }
 });
 
+document.getElementById('adminLoginForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById('admError');
+  const btn = document.getElementById('admSubmitBtn');
+  errEl.style.display = 'none';
+  btn.disabled = true;
+  try {
+    const email = document.getElementById('admEmail').value.trim();
+    const password = document.getElementById('admPass').value;
+    const res = await fetch('/api/v2/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || 'Sign-in failed');
+    }
+    showAdminGate(false);
+    document.getElementById('admPass').value = '';
+    toast(`Signed in as ${data.adminEmail}`, 'ok');
+    await loadData();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.style.display = 'block';
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('adminLogoutBtn')?.addEventListener('click', async () => {
+  await fetch('/api/v2/admin/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+  state.snap = null;
+  state.studioAdmin = null;
+  showAdminGate(true);
+});
+
 loadData();
 setInterval(() => {
+  const gate = document.getElementById('adminAuthGate');
+  if (gate && !gate.hidden) return;
   if (!document.getElementById('drawer').classList.contains('open') && document.activeElement?.tagName !== 'INPUT') {
     loadData(true);
   }

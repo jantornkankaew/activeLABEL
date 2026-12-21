@@ -225,6 +225,29 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .csel-opt.selected { background: var(--blue-soft); color: var(--blue-dark); font-weight: 700; }
 .cust-picker .csel { width: 205px; }
 
+/* ERP Admin Security Gate */
+.admin-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: radial-gradient(800px 400px at 50% 0%, rgba(0, 140, 210, 0.25), transparent 65%), #06090f;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.admin-gate[hidden] { display: none; }
+.admin-gate-card {
+  width: min(410px, 100%);
+  background: #ffffff;
+  border-radius: 20px;
+  padding: 28px;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
 /* Segmented Tabs */
 .seg {
   display: inline-flex; background: #E9EFF5; padding: 3px; border-radius: 10px; gap: 2px; flex-wrap: wrap;

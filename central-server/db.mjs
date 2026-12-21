@@ -605,6 +605,34 @@ export function openErpDatabase(dbFilePath) {
       UNIQUE(provider, provider_subject)
     );
 
+    CREATE TABLE IF NOT EXISTS studio_password_resets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES studio_users(id),
+      email TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_sessions (
+      token_hash TEXT PRIMARY KEY,
+      admin_email TEXT NOT NULL,
+      ip TEXT DEFAULT '',
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS security_audit_logs (
+      id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      actor TEXT DEFAULT '',
+      ip TEXT DEFAULT '',
+      detail TEXT DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_so_status ON sales_orders(status);
     CREATE INDEX IF NOT EXISTS idx_so_cust ON sales_orders(customer_id);
     CREATE INDEX IF NOT EXISTS idx_sol_order ON sales_order_lines(order_id);
@@ -621,6 +649,9 @@ export function openErpDatabase(dbFilePath) {
     CREATE INDEX IF NOT EXISTS idx_studio_labels_org ON studio_labels(org_id, updated_at);
     CREATE INDEX IF NOT EXISTS idx_studio_sessions_user ON studio_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_studio_oauth_user ON studio_oauth_identities(user_id);
+    CREATE INDEX IF NOT EXISTS idx_studio_resets_email ON studio_password_resets(email);
+    CREATE INDEX IF NOT EXISTS idx_admin_sessions_exp ON admin_sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_sec_audit_time ON security_audit_logs(created_at);
   `);
 
   // Re-entrant transaction wrapper using SAVEPOINT when nested

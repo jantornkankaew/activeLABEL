@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { sha256Hex, safeEqualHex, logSecurityEvent } from './security.mjs';
 
 const FEATURE_KEYS = [
   'batchPrint',
@@ -124,6 +125,26 @@ function isValidEmail(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
+function validateStrongPassword(password) {
+  const pw = String(password || '');
+  if (pw.length < 8) {
+    throw httpError('Password must be at least 8 characters with letters and numbers.', 400, 'WEAK_PASSWORD');
+  }
+  if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) {
+    throw httpError('Password must include both letters and numbers.', 400, 'WEAK_PASSWORD');
+  }
+}
+
+function createSession(tokenTarget, sqlite, userId, orgId) {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = sha256Hex(rawToken);
+  const ts = nowSec();
+  sqlite
+    .prepare('INSERT INTO studio_sessions (token, user_id, org_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(tokenHash, userId, orgId, ts + SESSION_TTL_SEC, ts);
+  return rawToken;
+}
+
 export function createStudioAuthService(db, engine, { seed = false } = {}) {
   const { sqlite, tx, plain, plainAll } = db;
 
@@ -170,13 +191,8 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     };
   }
 
-  function createSession(userId, orgId) {
-    const token = crypto.randomBytes(32).toString('hex');
-    const ts = nowSec();
-    sqlite
-      .prepare('INSERT INTO studio_sessions (token, user_id, org_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(token, userId, orgId, ts + SESSION_TTL_SEC, ts);
-    return token;
+  function createSessionRow(userId, orgId) {
+    return createSession(null, sqlite, userId, orgId);
   }
 
   function seedDemoAccount() {
@@ -238,9 +254,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     if (!isValidEmail(cleanEmail)) {
       throw httpError('Please enter a valid email address.', 400, 'INVALID_EMAIL');
     }
-    if (cleanPassword.length < 6) {
-      throw httpError('Password must be at least 6 characters.', 400, 'WEAK_PASSWORD');
-    }
+    validateStrongPassword(cleanPassword);
     if (!cleanName) {
       throw httpError('Please enter your full name.', 400, 'MISSING_NAME');
     }
@@ -282,7 +296,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
         )
         .run(userId, orgId, cleanEmail, hashPassword(cleanPassword), cleanName, ts, ts);
 
-      return createSession(userId, orgId);
+      return createSessionRow(userId, orgId);
     });
 
     const org = formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId)));
@@ -310,7 +324,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
 
     const ts = nowSec();
     sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userRow.id);
-    const token = createSession(userRow.id, userRow.org_id);
+    const token = createSessionRow(userRow.id, userRow.org_id);
     const refreshedUser = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userRow.id));
 
     return {
@@ -329,10 +343,11 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     const token = match[1].trim();
     if (!token) return null;
 
-    const sess = plain(sqlite.prepare('SELECT * FROM studio_sessions WHERE token = ?').get(token));
+    const tokenHash = sha256Hex(token);
+    const sess = plain(sqlite.prepare('SELECT * FROM studio_sessions WHERE token = ?').get(tokenHash));
     if (!sess) return null;
     if (Number(sess.expires_at) < nowSec()) {
-      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(token);
+      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(tokenHash);
       return null;
     }
 
@@ -352,7 +367,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
 
   function logout(token) {
     if (token) {
-      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(token);
+      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(sha256Hex(token));
     }
     return { ok: true };
   }
@@ -608,11 +623,114 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     });
   }
 
-  function oauthLoginOrRegister({ provider, email, fullName, companyName, providerSubject, avatarUrl = '' }) {
+  function issueResetCodeForUser(userRow, ip = '') {
+    const code = String(crypto.randomInt(100000, 1000000));
+    const ts = nowSec();
+    const expiresAt = ts + 15 * 60;
+    tx(() => {
+      sqlite.prepare('UPDATE studio_password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(ts, userRow.id);
+      sqlite
+        .prepare(
+          `INSERT INTO studio_password_resets (id, user_id, email, code_hash, attempts, expires_at, created_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .run(`RST-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, userRow.id, userRow.email, sha256Hex(code), expiresAt, ts);
+    });
+    logSecurityEvent(db, 'PASSWORD_RESET_ISSUED', userRow.email, ip, '6-digit OTP issued (15m TTL)');
+    return { code, expiresAt };
+  }
+
+  function requestPasswordReset({ email, ip = '' }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const genericMsg = 'หากอีเมลนี้อยู่ในระบบ รหัสยืนยัน 6 หลักจะถูกส่งให้ภายใน 1 นาที';
+    if (!isValidEmail(cleanEmail)) {
+      return { ok: true, message: genericMsg };
+    }
+    const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE email = ? AND status = ?').get(cleanEmail, 'ACTIVE'));
+    if (!userRow) {
+      logSecurityEvent(db, 'PASSWORD_RESET_MISS', cleanEmail, ip, 'Email not found');
+      return { ok: true, message: genericMsg };
+    }
+    const { code, expiresAt } = issueResetCodeForUser(userRow, ip);
+    const out = { ok: true, message: genericMsg, expiresAt };
+    if (process.env.NODE_ENV !== 'production') {
+      out.devPreviewCode = code;
+    }
+    return out;
+  }
+
+  function adminIssueResetCode(userId, actor = 'admin', ip = '') {
+    const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userId));
+    if (!userRow) throw httpError('User not found', 404, 'USER_NOT_FOUND');
+    const { code, expiresAt } = issueResetCodeForUser(userRow, ip);
+    logSecurityEvent(db, 'ADMIN_PASSWORD_RESET_ISSUED', actor, ip, `Target user ${userRow.email}`);
+    return { ok: true, email: userRow.email, resetCode: code, expiresAt };
+  }
+
+  function resetPassword({ email, code, newPassword, ip = '' }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanCode = String(code || '').trim();
+    validateStrongPassword(newPassword);
+
+    if (!/^\d{6}$/.test(cleanCode)) {
+      throw httpError('Reset code must be 6 digits.', 400, 'INVALID_CODE');
+    }
+
+    const ts = nowSec();
+    const rec = plain(
+      sqlite
+        .prepare(
+          `SELECT * FROM studio_password_resets
+           WHERE email = ? AND used_at IS NULL
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .get(cleanEmail),
+    );
+    if (!rec || Number(rec.expires_at) < ts) {
+      throw httpError('Reset code is invalid or expired.', 400, 'CODE_EXPIRED');
+    }
+    if (Number(rec.attempts) >= 5) {
+      sqlite.prepare('UPDATE studio_password_resets SET used_at = ? WHERE id = ?').run(ts, rec.id);
+      throw httpError('Too many invalid attempts. Please request a new reset code.', 429, 'CODE_LOCKED');
+    }
+
+    const ok = safeEqualHex(sha256Hex(cleanCode), rec.code_hash);
+    if (!ok) {
+      sqlite.prepare('UPDATE studio_password_resets SET attempts = attempts + 1 WHERE id = ?').run(rec.id);
+      logSecurityEvent(db, 'PASSWORD_RESET_FAIL', cleanEmail, ip, `Attempt ${Number(rec.attempts) + 1}`);
+      throw httpError('Invalid reset code.', 400, 'INVALID_CODE');
+    }
+
+    tx(() => {
+      sqlite.prepare('UPDATE studio_users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), rec.user_id);
+      sqlite.prepare('UPDATE studio_password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL').run(ts, rec.user_id);
+      // Revoke ALL active sessions for this user immediately
+      sqlite.prepare('DELETE FROM studio_sessions WHERE user_id = ?').run(rec.user_id);
+    });
+    logSecurityEvent(db, 'PASSWORD_RESET_SUCCESS', cleanEmail, ip, 'Password changed & all sessions revoked');
+    return { ok: true, message: 'Password updated. Please sign in with your new password.' };
+  }
+
+  function oauthLoginOrRegister({ provider, email, fullName, companyName, providerSubject, avatarUrl = '', verifiedOAuth = false }) {
     const cleanProvider = String(provider || '').trim().toLowerCase();
-    if (!OAUTH_PROVIDERS.some((p) => p.id === cleanProvider)) {
+    const provMeta = OAUTH_PROVIDERS.find((p) => p.id === cleanProvider);
+    if (!provMeta) {
       throw httpError(`Unsupported OAuth provider: ${cleanProvider}`, 400, 'INVALID_PROVIDER');
     }
+    const providerConfigured = Boolean(process.env[provMeta.envKey] && String(process.env[provMeta.envKey]).trim());
+    if (
+      process.env.NODE_ENV === 'production' &&
+      process.env.ALLOW_DEV_OAUTH !== '1' &&
+      !providerConfigured &&
+      !verifiedOAuth
+    ) {
+      throw httpError(
+        `${provMeta.name} OAuth 2.0 is not configured on this server yet. Please sign in with Email & Password.`,
+        501,
+        'OAUTH_NOT_CONFIGURED',
+      );
+    }
+
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!isValidEmail(cleanEmail)) {
       throw httpError('Please enter a valid email address for social sign-in.', 400, 'INVALID_EMAIL');
@@ -646,7 +764,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
         userId = userRow.id;
         orgId = orgRow.id;
         sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userId);
-        token = createSession(userId, orgId);
+        token = createSessionRow(userId, orgId);
         return;
       }
 
@@ -657,6 +775,17 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
       if (existingUserByEmail) {
         if (existingUserByEmail.status !== 'ACTIVE') {
           throw httpError('This user account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+        }
+        // Prevent unverified local dev OAuth from hijacking an existing password-only account
+        const existingOAuthCount = sqlite
+          .prepare('SELECT COUNT(*) AS cnt FROM studio_oauth_identities WHERE user_id = ?')
+          .get(existingUserByEmail.id);
+        if (!providerConfigured && !verifiedOAuth && Number(existingOAuthCount?.cnt || 0) === 0) {
+          throw httpError(
+            'This email is registered with a password. Please sign in with Email & Password.',
+            403,
+            'OAUTH_VERIFICATION_REQUIRED',
+          );
         }
         const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(existingUserByEmail.org_id));
         if (!orgRow || orgRow.status !== 'ACTIVE') {
@@ -671,7 +800,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
           )
           .run(`OA-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, cleanProvider, subject, userId, cleanEmail, cleanName, String(avatarUrl || ''), ts);
         sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userId);
-        token = createSession(userId, orgId);
+        token = createSessionRow(userId, orgId);
         return;
       }
 
@@ -716,7 +845,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
         )
         .run(`OA-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, cleanProvider, subject, userId, cleanEmail, cleanName, String(avatarUrl || ''), ts);
 
-      token = createSession(userId, orgId);
+      token = createSessionRow(userId, orgId);
     });
 
     const user = formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userId)));
@@ -742,6 +871,9 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     updateUserStatus,
     getOAuthProviders,
     oauthLoginOrRegister,
+    requestPasswordReset,
+    resetPassword,
+    adminIssueResetCode,
     FEATURE_KEYS,
   };
 }

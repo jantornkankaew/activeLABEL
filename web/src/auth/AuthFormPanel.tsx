@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Eye, EyeOff } from 'lucide-react';
 import {
   completeOAuthLogin,
+  confirmStudioPasswordReset,
   createGuestSession,
   fetchOAuthProviders,
   loginStudioAccount,
   registerStudioAccount,
+  requestStudioPasswordReset,
   type OAuthProviderId,
   type OAuthProviderInfo,
   type StudioSession,
@@ -110,14 +112,21 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
-  const [showForgotHelp, setShowForgotHelp] = useState(false);
+  const [resetMode, setResetMode] = useState<'none' | 'request' | 'verify'>('none');
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPass, setResetNewPass] = useState('');
+  const [resetConfirmPass, setResetConfirmPass] = useState('');
+  const [devResetCode, setDevResetCode] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
     setError(null);
-    setShowForgotHelp(false);
+    setSuccessMsg(null);
+    setResetMode('none');
     setActiveOAuth(null);
   }, [initialTab]);
 
@@ -128,9 +137,10 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessMsg(null);
     if (tab === 'register') {
-      if (password.length < 6) {
-        setError('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร');
+      if (password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+        setError('รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข');
         return;
       }
       if (password !== confirmPassword) {
@@ -180,7 +190,8 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const switchTab = (next: 'login' | 'register') => {
     setTab(next);
     setError(null);
-    setShowForgotHelp(false);
+    setSuccessMsg(null);
+    setResetMode('none');
     onTabChange?.(next);
   };
 
@@ -193,6 +204,156 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   };
 
   const activeProviderInfo = providers.find((p) => p.id === activeOAuth);
+
+  // 2-Step Forgot / Reset Password View
+  if (resetMode !== 'none') {
+    return (
+      <div className="sa-form">
+        <button
+          type="button"
+          className="sa-link-btn"
+          style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+          onClick={() => {
+            setResetMode('none');
+            setError(null);
+            setDevResetCode(null);
+          }}
+        >
+          <ArrowLeft size={14} /> กลับไปหน้าเข้าสู่ระบบ
+        </button>
+
+        <div className="sa-consent-box">
+          <strong style={{ fontSize: 15, color: '#0f172a' }}>
+            {resetMode === 'request' ? 'รีเซ็ตรหัสผ่าน' : 'กรอกรหัสยืนยัน 6 หลักและตั้งรหัสผ่านใหม่'}
+          </strong>
+          <div style={{ fontSize: 12.5, color: '#64748b', lineHeight: 1.5 }}>
+            {resetMode === 'request'
+              ? 'กรอกอีเมลที่ลงทะเบียนไว้ เพื่อรับรหัสยืนยัน 6 หลัก (อายุ 15 นาที, ใช้ได้ครั้งเดียว)'
+              : `ระบบส่งรหัสยืนยันสำหรับ ${resetEmail} แล้ว (หากไม่ได้รับ สามารถขอจากผู้ดูแลระบบ ERP ได้)`}
+          </div>
+
+          {resetMode === 'request' ? (
+            <form
+              className="sa-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setError(null);
+                setBusy(true);
+                try {
+                  const res = await requestStudioPasswordReset(resetEmail);
+                  setDevResetCode(res.devPreviewCode || null);
+                  setResetMode('verify');
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <div className="sa-field">
+                <label htmlFor="sa-rst-email">อีเมลที่ลงทะเบียน</label>
+                <input
+                  id="sa-rst-email"
+                  type="email"
+                  className="sa-input"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
+                  placeholder="you@company.com"
+                  required
+                />
+              </div>
+              {error && <div className="sa-error">{error}</div>}
+              <button type="submit" className="sa-btn-primary" disabled={busy}>
+                {busy ? 'กำลังส่งรหัส...' : 'ขอรหัสยืนยัน 6 หลัก'}
+              </button>
+            </form>
+          ) : (
+            <form
+              className="sa-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setError(null);
+                if (resetNewPass.length < 8 || !/[A-Za-z]/.test(resetNewPass) || !/[0-9]/.test(resetNewPass)) {
+                  setError('รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข');
+                  return;
+                }
+                if (resetNewPass !== resetConfirmPass) {
+                  setError('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
+                  return;
+                }
+                setBusy(true);
+                try {
+                  await confirmStudioPasswordReset({
+                    email: resetEmail,
+                    code: resetCode,
+                    newPassword: resetNewPass,
+                  });
+                  setEmail(resetEmail);
+                  setPassword('');
+                  setResetCode('');
+                  setResetNewPass('');
+                  setResetConfirmPass('');
+                  setDevResetCode(null);
+                  setResetMode('none');
+                  setSuccessMsg('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่ (Session เก่าทั้งหมดถูกออกจากระบบแล้ว)');
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {devResetCode && (
+                <div className="sa-info">
+                  Local Dev Preview OTP: <strong style={{ letterSpacing: '0.12em' }}>{devResetCode}</strong>
+                </div>
+              )}
+              <div className="sa-field">
+                <label htmlFor="sa-rst-code">รหัสยืนยัน 6 หลัก</label>
+                <input
+                  id="sa-rst-code"
+                  className="sa-input"
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="123456"
+                  maxLength={6}
+                  required
+                />
+              </div>
+              <div className="sa-field">
+                <label htmlFor="sa-rst-new">รหัสผ่านใหม่ (อย่างน้อย 8 ตัวอักษร + ตัวเลข)</label>
+                <input
+                  id="sa-rst-new"
+                  type="password"
+                  className="sa-input"
+                  value={resetNewPass}
+                  onChange={(e) => setResetNewPass(e.target.value)}
+                  placeholder="เช่น MyPass1234"
+                  required
+                />
+              </div>
+              <div className="sa-field">
+                <label htmlFor="sa-rst-cfm">ยืนยันรหัสผ่านใหม่</label>
+                <input
+                  id="sa-rst-cfm"
+                  type="password"
+                  className="sa-input"
+                  value={resetConfirmPass}
+                  onChange={(e) => setResetConfirmPass(e.target.value)}
+                  placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
+                  required
+                />
+              </div>
+              {error && <div className="sa-error">{error}</div>}
+              <button type="submit" className="sa-btn-primary" disabled={busy}>
+                {busy ? 'กำลังบันทึก...' : 'บันทึกรหัสผ่านใหม่'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // Social OAuth Account Picker / Consent View
   if (activeOAuth) {
@@ -443,7 +604,12 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
               <button
                 type="button"
                 className="sa-link-btn"
-                onClick={() => setShowForgotHelp((v) => !v)}
+                onClick={() => {
+                  setResetEmail(email);
+                  setResetMode('request');
+                  setError(null);
+                  setSuccessMsg(null);
+                }}
               >
                 ลืมรหัสผ่าน?
               </button>
@@ -456,8 +622,8 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
               className="sa-input"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder={tab === 'register' ? 'อย่างน้อย 6 ตัวอักษร' : 'กรอกรหัสผ่าน'}
-              minLength={tab === 'register' ? 6 : undefined}
+              placeholder={tab === 'register' ? 'อย่างน้อย 8 ตัวอักษร (ตัวอักษร+ตัวเลข)' : 'กรอกรหัสผ่าน'}
+              minLength={tab === 'register' ? 8 : undefined}
               required
             />
             <button
@@ -470,12 +636,14 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
             </button>
           </div>
           {tab === 'register' && password.length > 0 && (
-            <div className={`sa-strength ${password.length >= 6 ? 'ok' : ''}`}>
-              {password.length >= 8
-                ? '✓ ความยาวรหัสผ่านปลอดภัย'
-                : password.length >= 6
-                  ? '✓ ใช้ได้ (แนะนำ 8 ตัวอักษรขึ้นไป)'
-                  : 'ต้องมีอย่างน้อย 6 ตัวอักษร'}
+            <div
+              className={`sa-strength ${
+                password.length >= 8 && /[A-Za-z]/.test(password) && /[0-9]/.test(password) ? 'ok' : ''
+              }`}
+            >
+              {password.length >= 8 && /[A-Za-z]/.test(password) && /[0-9]/.test(password)
+                ? '✓ รหัสผ่านแข็งแรงปลอดภัย'
+                : 'ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข'}
             </div>
           )}
         </div>
@@ -491,7 +659,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="กรอกรหัสผ่านอีกครั้ง"
-                minLength={6}
+                minLength={8}
                 required
               />
               <button
@@ -506,12 +674,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
           </div>
         )}
 
-        {showForgotHelp && (
-          <div className="sa-info">
-            สำหรับการรีเซ็ตรหัสผ่าน กรุณาติดต่อผู้ดูแลระบบของบริษัทคุณ หรือฝ่ายสนับสนุน activeLABEL เพื่อตรวจสอบและรีเซ็ตสิทธิ์บัญชี
-          </div>
-        )}
-
+        {successMsg && <div className="sa-success">{successMsg}</div>}
         {error && <div className="sa-error">{error}</div>}
 
         <button type="submit" className="sa-btn-primary" disabled={busy}>

@@ -87,6 +87,7 @@
           <span class="lbl">GL Balanced · Reconciled</span>
         </div>
         <div class="foot-note" id="daemonLabel">HYBRID · 15s Daemon ON</div>
+        <button type="button" class="btn btn-ghost btn-sm" id="adminLogoutBtn" style="width:100%;margin-top:6px;">Sign Out (Admin)</button>
       </div>
     </aside>
 
@@ -121,6 +122,33 @@
     </div>
     <div class="drawer-body" id="drawerBody"></div>
   </aside>
+
+  <!-- ERP Admin Security Gate -->
+  <div class="admin-gate" id="adminAuthGate" hidden>
+    <form class="admin-gate-card" id="adminLoginForm">
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px;">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M3 7C3 4.79086 4.79086 3 7 3H17.5C12.2 5.4 7.3 10.7 4.2 18.2C3.4 17.5 3 16.4 3 15.2V7Z" fill="#008CD2" />
+          <path d="M6.4 14.5C9.2 9.4 14.1 5.6 20.5 3.6C16.2 7.2 12.1 11.4 9.1 16.2C8.1 15.7 7.2 15.1 6.4 14.5Z" fill="#73B943" />
+          <path d="M5.4 20.4C9.5 14.6 14.6 10.4 20.8 7.5V17C20.8 19.2091 19.0091 21 16.8 21H7C6.4 21 5.85 20.8 5.4 20.4Z" fill="#52942C" />
+        </svg>
+        <div>
+          <h2 style="margin:0;font-size:18px;">activeLABEL ERP Admin</h2>
+          <div style="font-size:12px;color:#64748b;">Protected Control Tower Sign-In</div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="admEmail">Admin Email</label>
+        <input class="input" id="admEmail" type="email" autocomplete="username" placeholder="admin@activelabel.co.th" required />
+      </div>
+      <div class="field">
+        <label for="admPass">Password</label>
+        <input class="input" id="admPass" type="password" autocomplete="current-password" placeholder="Enter admin password" required />
+      </div>
+      <div id="admError" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12.5px;padding:8px 10px;border-radius:8px;"></div>
+      <button type="submit" class="btn btn-primary" id="admSubmitBtn" style="width:100%;">Sign In to Control Tower</button>
+    </form>
+  </div>
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
