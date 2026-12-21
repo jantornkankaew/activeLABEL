@@ -693,6 +693,13 @@ export const App: React.FC = () => {
           setShowStartScreen(true);
           setShowAuthModal(false);
         }}
+        onSessionUpdated={(updated) => setStudioSession(updated)}
+        onAccountCancelled={() => {
+          setStudioSession(null);
+          setUnauthView('landing');
+          setShowStartScreen(true);
+          setShowAuthModal(false);
+        }}
         onRequestUpgrade={(reason) => setUpgradeReason(reason)}
         onDeleteRecentJob={(jobId) => {
           void handleDeleteRecentJob(jobId);

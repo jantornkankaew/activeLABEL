@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Clock,
   Cloud,
+  Eye,
+  EyeOff,
   FilePlus2,
   FileText,
   FolderOpen,
@@ -23,12 +25,16 @@ import {
   ShoppingBag,
   Sparkles,
   Trash2,
+  UserCircle2,
   Wrench,
 } from 'lucide-react';
 import {
   DEFAULT_FREE_ENTITLEMENTS,
+  cancelStudioMembership,
+  changeStudioPassword,
   hasStudioFeature,
   isQuotaFull,
+  updateStudioProfile,
   type StudioSession,
 } from '../auth/studioAuth';
 import '../auth/auth.css';
@@ -99,6 +105,8 @@ interface StartScreenProps {
   studioSession?: StudioSession | null;
   onOpenAuth?: () => void;
   onSignOut?: () => void;
+  onSessionUpdated?: (session: StudioSession) => void;
+  onAccountCancelled?: (info: { retentionDays: number; backedUpLabels: number; purgeAfter: number }) => void;
   onRequestUpgrade?: (reason: string) => void;
   onDeleteRecentJob?: (jobId: string) => void;
   onSaveAiConfig: (config: AiProviderConfig | null) => Promise<void>;
@@ -122,6 +130,7 @@ type NavSection =
   | 'marketplace'
   | 'rfq'
   | 'cloud'
+  | 'profile'
   | 'settings';
 
 function formatRelativeTime(ts: number): string {
@@ -314,6 +323,8 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   studioSession = null,
   onOpenAuth,
   onSignOut,
+  onSessionUpdated,
+  onAccountCancelled,
   onRequestUpgrade,
   onDeleteRecentJob,
   onSaveAiConfig,
@@ -341,6 +352,31 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const insights = useMemo(() => deriveLearnedInsights(habitProfile), [habitProfile]);
 
   const [nav, setNav] = useState<NavSection>(initialNav);
+  const [profFullName, setProfFullName] = useState(studioSession?.user?.fullName || '');
+  const [profCompany, setProfCompany] = useState(studioSession?.org?.name || '');
+  const [profPhone, setProfPhone] = useState(studioSession?.user?.phone || '');
+  const [profMsg, setProfMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [profBusy, setProfBusy] = useState(false);
+
+  const [pwCurrent, setPwCurrent] = useState('');
+  const [pwNew, setPwNew] = useState('');
+  const [pwConfirm, setPwConfirm] = useState('');
+  const [pwShowCur, setPwShowCur] = useState(false);
+  const [pwShowNew, setPwShowNew] = useState(false);
+  const [pwMsg, setPwMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [pwBusy, setPwBusy] = useState(false);
+
+  const [cancelConfirmText, setCancelConfirmText] = useState('');
+  const [cancelPassword, setCancelPassword] = useState('');
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelMsg, setCancelMsg] = useState<string | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
+
+  useEffect(() => {
+    setProfFullName(studioSession?.user?.fullName || '');
+    setProfCompany(studioSession?.org?.name || '');
+    setProfPhone(studioSession?.user?.phone || '');
+  }, [studioSession?.user?.fullName, studioSession?.org?.name, studioSession?.user?.phone]);
   const [industry, setIndustry] = useState<IndustryCategory>('All');
   const [query, setQuery] = useState('');
   const [quickCopies, setQuickCopies] = useState<number>(() => insights.preferredCopies);
@@ -648,7 +684,12 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           <div className="start-divider" />
           {!sidebarCollapsed && (
             <div className="sa-quota-card" style={{ margin: '2px 0 6px' }}>
-              <div className="sa-quota-top">
+              <button
+                type="button"
+                className="sa-quota-trigger"
+                onClick={() => setNav('profile')}
+                title="จัดการโปรไฟล์และบัญชี"
+              >
                 <div style={{ minWidth: 0 }}>
                   <div className="sa-quota-user">
                     {studioSession?.mode === 'account'
@@ -664,7 +705,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
                   {ent.planCode}
                 </span>
-              </div>
+              </button>
               <div style={{ fontSize: 11.5, fontWeight: 600, color: '#334155', display: 'flex', justifyContent: 'space-between' }}>
                 <span>Saved Labels</span>
                 <span className="tabular-nums">
@@ -730,6 +771,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             {!sidebarCollapsed && <span className="start-nav-text">Open Local File...</span>}
           </button>
           {navBtn('cloud', 'Cloud Drive', <Cloud size={16} />)}
+          {navBtn('profile', 'โปรไฟล์ & บัญชี', <UserCircle2 size={16} />)}
           {navBtn('settings', 'Settings & Privacy', <Settings size={16} />)}
         </div>
 
@@ -761,6 +803,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               {nav === 'marketplace' && 'Open B2B Supply Marketplace'}
               {nav === 'rfq' && 'Customer-Reviewed RFQ & Orders'}
               {nav === 'cloud' && 'Cloud Drive'}
+              {nav === 'profile' && 'โปรไฟล์ & จัดการบัญชี'}
               {nav === 'settings' && 'Settings, Privacy & Diagnostics'}
             </h1>
             <p className="start-subtitle">
@@ -1634,6 +1677,352 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 </button>
               ))}
             </div>
+          </section>
+        )}
+
+        {nav === 'profile' && (
+          <section className="start-section">
+            {studioSession?.mode !== 'account' || !studioSession.user ? (
+              <div className="sa-profile-card" style={{ maxWidth: 560 }}>
+                <div className="sa-profile-head">
+                  <div>
+                    <h3>ยังไม่ได้เข้าสู่ระบบบัญชีคลาวด์</h3>
+                    <p>
+                      คุณกำลังใช้งานในโหมด Local Workspace บนเครื่องเท่านั้น เข้าสู่ระบบหรือสมัครสมาชิกฟรีเพื่อจัดการโปรไฟล์ ซิงค์ฉลาก และสำรองข้อมูลอัตโนมัติ
+                    </p>
+                  </div>
+                </div>
+                {onOpenAuth && (
+                  <div>
+                    <button type="button" className="sa-btn-primary" style={{ padding: '0 22px' }} onClick={onOpenAuth}>
+                      เข้าสู่ระบบ / สมัครสมาชิกฟรี
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="sa-profile-grid">
+                {/* Card 1: Profile & Company Info */}
+                <form
+                  className="sa-profile-card"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setProfMsg(null);
+                    setProfBusy(true);
+                    try {
+                      const updated = await updateStudioProfile(studioSession, {
+                        fullName: profFullName,
+                        companyName: profCompany,
+                        phone: profPhone,
+                      });
+                      onSessionUpdated?.(updated);
+                      setProfMsg({ kind: 'ok', text: 'บันทึกข้อมูลโปรไฟล์และบริษัทเรียบร้อยแล้ว' });
+                    } catch (err) {
+                      setProfMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+                    } finally {
+                      setProfBusy(false);
+                    }
+                  }}
+                >
+                  <div className="sa-profile-head">
+                    <div>
+                      <h3>ข้อมูลส่วนตัวและบริษัท</h3>
+                      <p>จัดการชื่อผู้ติดต่อ ชื่อองค์กร และเบอร์โทรสำหรับใบเสนอราคาและซัพพอร์ต</p>
+                    </div>
+                    <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
+                      {ent.planName} ({ent.planCode})
+                    </span>
+                  </div>
+
+                  <div className="sa-grid-2">
+                    <div className="sa-field">
+                      <label htmlFor="prof-email">อีเมล (ใช้เข้าสู่ระบบ)</label>
+                      <input id="prof-email" className="sa-input" value={studioSession.user.email} readOnly disabled />
+                    </div>
+                    <div className="sa-field">
+                      <label htmlFor="prof-phone">เบอร์โทรศัพท์</label>
+                      <input
+                        id="prof-phone"
+                        className="sa-input"
+                        value={profPhone}
+                        onChange={(e) => setProfPhone(e.target.value)}
+                        placeholder="08x-xxx-xxxx"
+                      />
+                    </div>
+                    <div className="sa-field">
+                      <label htmlFor="prof-name">ชื่อ-นามสกุล</label>
+                      <input
+                        id="prof-name"
+                        className="sa-input"
+                        value={profFullName}
+                        onChange={(e) => setProfFullName(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div className="sa-field">
+                      <label htmlFor="prof-company">ชื่อบริษัท / ร้านค้า</label>
+                      <input
+                        id="prof-company"
+                        className="sa-input"
+                        value={profCompany}
+                        onChange={(e) => setProfCompany(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  {profMsg && (
+                    <div className={profMsg.kind === 'ok' ? 'sa-success' : 'sa-error'}>{profMsg.text}</div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                    {ent.planCode === 'FREE' && onRequestUpgrade && (
+                      <button
+                        type="button"
+                        className="sa-btn-green"
+                        onClick={() => onRequestUpgrade('อัปเกรดเพื่อปลดล็อกฉลากไม่จำกัด, Batch Print, AI Designer และ RFID')}
+                      >
+                        อัปเกรดแพ็กเกจ
+                      </button>
+                    )}
+                    <button type="submit" className="sa-btn-primary" style={{ height: 40, minHeight: 40, padding: '0 22px', fontSize: 13.5 }} disabled={profBusy}>
+                      {profBusy ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Card 2: Change Password */}
+                <form
+                  className="sa-profile-card"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setPwMsg(null);
+                    if (pwNew.length < 8 || !/[A-Za-z]/.test(pwNew) || !/[0-9]/.test(pwNew)) {
+                      setPwMsg({ kind: 'err', text: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข' });
+                      return;
+                    }
+                    if (pwNew !== pwConfirm) {
+                      setPwMsg({ kind: 'err', text: 'รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน' });
+                      return;
+                    }
+                    setPwBusy(true);
+                    try {
+                      const res = await changeStudioPassword(studioSession, {
+                        currentPassword: pwCurrent,
+                        newPassword: pwNew,
+                      });
+                      setPwCurrent('');
+                      setPwNew('');
+                      setPwConfirm('');
+                      setPwMsg({
+                        kind: 'ok',
+                        text: res.message + (res.revokedOtherSessions > 0 ? ` (${res.revokedOtherSessions} อุปกรณ์)` : ''),
+                      });
+                    } catch (err) {
+                      setPwMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
+                    } finally {
+                      setPwBusy(false);
+                    }
+                  }}
+                >
+                  <div className="sa-profile-head">
+                    <div>
+                      <h3>เปลี่ยนรหัสผ่าน</h3>
+                      <p>เมื่อเปลี่ยนรหัสผ่าน อุปกรณ์อื่นที่ล็อกอินค้างไว้ทั้งหมดจะถูกออกจากระบบทันที เพื่อความปลอดภัย (scrypt-32k + SHA3-512)</p>
+                    </div>
+                  </div>
+
+                  <div className="sa-field">
+                    <label htmlFor="pw-cur">รหัสผ่านปัจจุบัน</label>
+                    <div className="sa-input-wrap">
+                      <input
+                        id="pw-cur"
+                        type={pwShowCur ? 'text' : 'password'}
+                        className="sa-input"
+                        value={pwCurrent}
+                        onChange={(e) => setPwCurrent(e.target.value)}
+                        placeholder="กรอกรหัสผ่านปัจจุบัน"
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="sa-eye-btn"
+                        onClick={() => setPwShowCur((v) => !v)}
+                        aria-label="Toggle current password"
+                      >
+                        {pwShowCur ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="sa-grid-2">
+                    <div className="sa-field">
+                      <label htmlFor="pw-new">รหัสผ่านใหม่</label>
+                      <div className="sa-input-wrap">
+                        <input
+                          id="pw-new"
+                          type={pwShowNew ? 'text' : 'password'}
+                          className="sa-input"
+                          value={pwNew}
+                          onChange={(e) => setPwNew(e.target.value)}
+                          placeholder="อย่างน้อย 8 ตัวอักษร + ตัวเลข"
+                          required
+                        />
+                        <button
+                          type="button"
+                          className="sa-eye-btn"
+                          onClick={() => setPwShowNew((v) => !v)}
+                          aria-label="Toggle new password"
+                        >
+                          {pwShowNew ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                      {pwNew.length > 0 && (
+                        <div className={`sa-strength ${pwNew.length >= 8 && /[A-Za-z]/.test(pwNew) && /[0-9]/.test(pwNew) ? 'ok' : ''}`}>
+                          {pwNew.length >= 8 && /[A-Za-z]/.test(pwNew) && /[0-9]/.test(pwNew)
+                            ? '✓ รหัสผ่านแข็งแรงปลอดภัย'
+                            : 'ต้องมีอย่างน้อย 8 ตัวอักษร และมีทั้งตัวอักษรและตัวเลข'}
+                        </div>
+                      )}
+                    </div>
+                    <div className="sa-field">
+                      <label htmlFor="pw-cfm">ยืนยันรหัสผ่านใหม่</label>
+                      <div className="sa-input-wrap">
+                        <input
+                          id="pw-cfm"
+                          type={pwShowNew ? 'text' : 'password'}
+                          className="sa-input"
+                          value={pwConfirm}
+                          onChange={(e) => setPwConfirm(e.target.value)}
+                          placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
+                          required
+                        />
+                        <button
+                          type="button"
+                          className="sa-eye-btn"
+                          onClick={() => setPwShowNew((v) => !v)}
+                          aria-label="Toggle confirm new password"
+                        >
+                          {pwShowNew ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {pwMsg && (
+                    <div className={pwMsg.kind === 'ok' ? 'sa-success' : 'sa-error'}>{pwMsg.text}</div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <button type="submit" className="sa-btn-primary" style={{ height: 40, minHeight: 40, padding: '0 22px', fontSize: 13.5 }} disabled={pwBusy}>
+                      {pwBusy ? 'กำลังเปลี่ยนรหัสผ่าน...' : 'อัปเดตรหัสผ่าน'}
+                    </button>
+                  </div>
+                </form>
+
+                {/* Card 3: Cancel Membership (10-Day Backup Retention) */}
+                <form
+                  className="sa-profile-card danger"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setCancelMsg(null);
+                    setCancelBusy(true);
+                    try {
+                      const res = await cancelStudioMembership(studioSession, {
+                        currentPassword: cancelPassword,
+                        confirmText: cancelConfirmText,
+                        reason: cancelReason,
+                      });
+                      setCancelPassword('');
+                      setCancelConfirmText('');
+                      setCancelReason('');
+                      onAccountCancelled?.({
+                        retentionDays: res.retentionDays,
+                        backedUpLabels: res.backedUpLabels,
+                        purgeAfter: res.purgeAfter,
+                      });
+                    } catch (err) {
+                      setCancelMsg(err instanceof Error ? err.message : String(err));
+                    } finally {
+                      setCancelBusy(false);
+                    }
+                  }}
+                >
+                  <div className="sa-profile-head">
+                    <div>
+                      <h3 style={{ color: '#991b1b' }}>ยกเลิกสมาชิก</h3>
+                      <p>
+                        หลังยกเลิก ระบบจะออกจากระบบทุกอุปกรณ์ทันทีและ{' '}
+                        <strong>สำรองข้อมูลฉลากทั้งหมดของคุณไว้เป็นเวลา 10 วัน</strong>{' '}
+                        ก่อนลบถาวร หากสมัครกลับมาหรือเข้าสู่ระบบด้วยอีเมลเดิมภายใน 10 วัน สามารถกู้คืนข้อมูลเดิมได้ทั้งหมด
+                      </p>
+                    </div>
+                    <span className="sa-badge amber" style={{ flexShrink: 0 }}>สำรอง 10 วัน</span>
+                  </div>
+
+                  <div className="sa-grid-2" style={{ alignItems: 'end' }}>
+                    <div className="sa-field">
+                      <label htmlFor="cnl-confirm" style={{ display: 'inline' }}>
+                        พิมพ์ <strong>DELETE</strong> เพื่อยืนยัน
+                      </label>
+                      <input
+                        id="cnl-confirm"
+                        className="sa-input"
+                        value={cancelConfirmText}
+                        onChange={(e) => setCancelConfirmText(e.target.value)}
+                        placeholder="DELETE"
+                        required
+                      />
+                    </div>
+                    <div className="sa-field">
+                      <label htmlFor="cnl-pw">รหัสผ่านปัจจุบัน (ยืนยันตัวตน)</label>
+                      <input
+                        id="cnl-pw"
+                        type="password"
+                        className="sa-input"
+                        value={cancelPassword}
+                        onChange={(e) => setCancelPassword(e.target.value)}
+                        placeholder="กรอกรหัสผ่านปัจจุบัน"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="sa-field">
+                    <label htmlFor="cnl-reason">เหตุผลในการยกเลิก (ไม่บังคับ)</label>
+                    <input
+                      id="cnl-reason"
+                      className="sa-input"
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      placeholder="เช่น เปลี่ยนไปใช้ระบบอื่นชั่วคราว"
+                    />
+                  </div>
+
+                  {cancelMsg && <div className="sa-error">{cancelMsg}</div>}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, color: '#64748b' }}>
+                      ฉลากบนคลาวด์ที่จะสำรองไว้หากยกเลิก: <strong>{ent.usedLabels} ฉลาก</strong>
+                    </span>
+                    <button
+                      type="submit"
+                      className="sa-btn-danger"
+                      disabled={
+                        cancelBusy ||
+                        !(
+                          cancelConfirmText.trim().toUpperCase() === 'DELETE' ||
+                          cancelConfirmText.trim().toLowerCase() === studioSession.user.email.toLowerCase()
+                        )
+                      }
+                    >
+                      <Trash2 size={14} />
+                      {cancelBusy ? 'กำลังยกเลิกสมาชิก...' : 'ยืนยันยกเลิกสมาชิก (สำรองข้อมูล 10 วัน)'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
           </section>
         )}
 

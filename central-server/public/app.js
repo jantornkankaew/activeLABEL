@@ -2286,7 +2286,10 @@ function renderStudioAdminView() {
             <td>${esc(o.ownerName)}<div class="card-sub">${esc(o.ownerEmail)}</div></td>
             <td><span class="badge ${o.planCode === 'FREE' ? 'b-slate' : o.planCode === 'PRO' ? 'b-blue' : 'b-green'}">${esc(o.planName || o.planCode)}</span></td>
             <td>${quotaHtml}</td>
-            <td><span class="badge ${o.status === 'ACTIVE' ? 'b-green' : 'b-red'}">${esc(o.status)}</span></td>
+            <td>
+              <span class="badge ${o.status === 'ACTIVE' ? 'b-green' : o.status === 'PENDING_DELETE' ? 'b-amber' : 'b-red'}">${esc(o.status)}</span>
+              ${o.status === 'PENDING_DELETE' && o.purgeDaysRemaining !== null ? `<div class="card-sub" style="margin-top:2px;color:#92400e;">Backup: ${o.purgeDaysRemaining}d left</div>` : ''}
+            </td>
             <td>${reqHtml}</td>
             <td style="text-align:right;"><button class="btn btn-primary btn-sm" data-manage-org="${esc(o.id)}">Manage</button></td>
           </tr>`;

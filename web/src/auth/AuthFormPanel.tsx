@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Eye, EyeOff } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, RotateCcw, Trash2 } from 'lucide-react';
 import {
   completeOAuthLogin,
   confirmStudioPasswordReset,
@@ -8,8 +8,11 @@ import {
   loginStudioAccount,
   registerStudioAccount,
   requestStudioPasswordReset,
+  restoreStudioAccount,
   type OAuthProviderId,
   type OAuthProviderInfo,
+  type RecoveryInfo,
+  type StudioApiError,
   type StudioSession,
 } from './studioAuth';
 import './auth.css';
@@ -119,6 +122,8 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const [resetConfirmPass, setResetConfirmPass] = useState('');
   const [devResetCode, setDevResetCode] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [recoveryInfo, setRecoveryInfo] = useState<RecoveryInfo | null>(null);
+  const [recoverySource, setRecoverySource] = useState<'login' | 'register'>('login');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -126,6 +131,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
     setTab(initialTab);
     setError(null);
     setSuccessMsg(null);
+    setRecoveryInfo(null);
     setResetMode('none');
     setActiveOAuth(null);
   }, [initialTab]);
@@ -163,6 +169,61 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
         );
       }
     } catch (err) {
+      const e = err as StudioApiError;
+      if (e.code === 'ACCOUNT_RECOVERABLE' && e.recovery) {
+        setRecoverySource(tab);
+        setRecoveryInfo(e.recovery);
+        setError(null);
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreAccount = async () => {
+    if (!recoveryInfo) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const sess =
+        recoverySource === 'register'
+          ? await registerStudioAccount({
+              fullName: fullName || recoveryInfo.companyName,
+              companyName: companyName || recoveryInfo.companyName,
+              email: email || recoveryInfo.email,
+              password,
+              restoreData: true,
+            })
+          : await restoreStudioAccount({
+              email: email || recoveryInfo.email,
+              password,
+            });
+      setRecoveryInfo(null);
+      onAuthenticated(sess);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDiscardAndRegister = async () => {
+    if (!recoveryInfo) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const sess = await registerStudioAccount({
+        fullName: fullName || recoveryInfo.companyName,
+        companyName: companyName || fullName,
+        email: email || recoveryInfo.email,
+        password,
+        discardBackup: true,
+      });
+      setRecoveryInfo(null);
+      onAuthenticated(sess);
+    } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -191,6 +252,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
     setTab(next);
     setError(null);
     setSuccessMsg(null);
+    setRecoveryInfo(null);
     setResetMode('none');
     onTabChange?.(next);
   };
@@ -204,6 +266,82 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   };
 
   const activeProviderInfo = providers.find((p) => p.id === activeOAuth);
+
+  // 10-Day Account Recovery Card View
+  if (recoveryInfo) {
+    const purgeDateStr = new Date(recoveryInfo.purgeAfter * 1000).toLocaleDateString('th-TH', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+    return (
+      <div className="sa-form">
+        <button
+          type="button"
+          className="sa-link-btn"
+          style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: 5 }}
+          onClick={() => {
+            setRecoveryInfo(null);
+            setError(null);
+          }}
+        >
+          <ArrowLeft size={14} /> กลับไปหน้าก่อนหน้า
+        </button>
+
+        <div className="sa-recovery-card">
+          <div>
+            <span className="sa-badge amber" style={{ marginBottom: 6 }}>สำรองข้อมูลไว้ 10 วัน</span>
+            <h3 style={{ margin: '4px 0 0', fontSize: 16.5, color: '#0f172a' }}>
+              พบบัญชีที่ยกเลิกและยังกู้คืนได้
+            </h3>
+            <p style={{ margin: '5px 0 0', fontSize: 12.5, color: '#475569', lineHeight: 1.5 }}>
+              บัญชี <strong>{recoveryInfo.email}</strong> ยังมีข้อมูลฉลากสำรองอยู่ก่อนลบถาวรในวันที่{' '}
+              <strong>{purgeDateStr}</strong>
+            </p>
+          </div>
+
+          <div className="sa-recovery-meta">
+            <div>
+              <div style={{ color: '#64748b', fontSize: 11 }}>บริษัท / องค์กร</div>
+              <strong style={{ color: '#0f172a' }}>{recoveryInfo.companyName}</strong>
+            </div>
+            <div>
+              <div style={{ color: '#64748b', fontSize: 11 }}>ฉลากที่สำรองไว้</div>
+              <strong style={{ color: '#0369a1' }}>{recoveryInfo.savedLabelsCount} ฉลาก</strong>
+            </div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <div style={{ color: '#64748b', fontSize: 11 }}>เวลาที่เหลือก่อนลบถาวร</div>
+              <strong style={{ color: '#b45309' }}>เหลืออีก {recoveryInfo.daysRemaining} วัน</strong>
+            </div>
+          </div>
+
+          {error && <div className="sa-error">{error}</div>}
+
+          <button
+            type="button"
+            className="sa-btn-green"
+            disabled={busy}
+            onClick={() => void handleRestoreAccount()}
+          >
+            <RotateCcw size={15} />
+            {busy ? 'กำลังกู้คืนข้อมูล...' : 'กู้คืนบัญชีและข้อมูลเดิมทั้งหมด'}
+          </button>
+
+          {recoverySource === 'register' && (
+            <button
+              type="button"
+              className="sa-btn-danger"
+              disabled={busy}
+              onClick={() => void handleDiscardAndRegister()}
+            >
+              <Trash2 size={14} />
+              ลบข้อมูลสำรองและเริ่มบัญชีใหม่
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // 2-Step Forgot / Reset Password View
   if (resetMode !== 'none') {

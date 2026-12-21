@@ -36,8 +36,18 @@ export interface StudioUser {
   orgId: string;
   email: string;
   fullName: string;
+  phone?: string;
   role: 'owner' | 'admin' | 'member' | string;
   status: string;
+}
+
+export interface RecoveryInfo {
+  email: string;
+  companyName: string;
+  savedLabelsCount: number;
+  deletedAt: number;
+  purgeAfter: number;
+  daysRemaining: number;
 }
 
 export interface StudioOrg {
@@ -255,6 +265,7 @@ export interface StudioApiError extends Error {
   code?: string;
   entitlements?: StudioEntitlements;
   feature?: string;
+  recovery?: RecoveryInfo;
 }
 
 async function studioFetch<T>(
@@ -278,6 +289,7 @@ async function studioFetch<T>(
     err.code = data.code;
     err.entitlements = data.entitlements;
     err.feature = data.feature;
+    err.recovery = data.recovery;
     throw err;
   }
   return data as T;
@@ -288,9 +300,14 @@ export async function registerStudioAccount(payload: {
   companyName: string;
   email: string;
   password: string;
-}): Promise<StudioSession> {
+  phone?: string;
+  restoreData?: boolean;
+  discardBackup?: boolean;
+}): Promise<StudioSession & { restored?: boolean; restoredLabelsCount?: number }> {
   const res = await studioFetch<{
     ok: true;
+    restored?: boolean;
+    restoredLabelsCount?: number;
     token: string;
     user: StudioUser;
     org: StudioOrg;
@@ -312,7 +329,103 @@ export async function registerStudioAccount(payload: {
     localOnly: false,
   };
   saveStudioSession(session);
-  return session;
+  return { ...session, restored: res.restored, restoredLabelsCount: res.restoredLabelsCount };
+}
+
+export async function restoreStudioAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<StudioSession & { restored: boolean; restoredLabelsCount: number }> {
+  const res = await studioFetch<{
+    ok: true;
+    restored: boolean;
+    restoredLabelsCount: number;
+    token: string;
+    user: StudioUser;
+    org: StudioOrg;
+    entitlements: StudioEntitlements;
+  }>('/api/v2/studio/restore', { method: 'POST', body: payload });
+
+  if (res.org.customerId) {
+    saveTelemetrySettings({
+      customerId: res.org.customerId,
+      customerName: res.org.name,
+    });
+  }
+  const session: StudioSession = {
+    mode: 'account',
+    token: res.token,
+    user: res.user,
+    org: res.org,
+    entitlements: res.entitlements,
+    localOnly: false,
+  };
+  saveStudioSession(session);
+  return { ...session, restored: res.restored, restoredLabelsCount: res.restoredLabelsCount };
+}
+
+export async function updateStudioProfile(
+  session: StudioSession,
+  payload: { fullName: string; companyName: string; phone?: string },
+): Promise<StudioSession> {
+  const res = await studioFetch<{
+    ok: true;
+    user: StudioUser;
+    org: StudioOrg;
+    entitlements: StudioEntitlements;
+  }>('/api/v2/studio/profile', {
+    method: 'POST',
+    token: session.token,
+    body: payload,
+  });
+  if (res.org.customerId) {
+    saveTelemetrySettings({
+      customerId: res.org.customerId,
+      customerName: res.org.name,
+    });
+  }
+  const updated: StudioSession = {
+    ...session,
+    user: res.user,
+    org: res.org,
+    entitlements: res.entitlements,
+    localOnly: false,
+  };
+  saveStudioSession(updated);
+  return updated;
+}
+
+export async function changeStudioPassword(
+  session: StudioSession,
+  payload: { currentPassword: string; newPassword: string },
+): Promise<{ ok: true; revokedOtherSessions: number; message: string }> {
+  return studioFetch<{ ok: true; revokedOtherSessions: number; message: string }>(
+    '/api/v2/studio/change-password',
+    {
+      method: 'POST',
+      token: session.token,
+      body: payload,
+    },
+  );
+}
+
+export async function cancelStudioMembership(
+  session: StudioSession,
+  payload: { currentPassword?: string; confirmText: string; reason?: string },
+): Promise<{ ok: true; deletedAt: number; purgeAfter: number; retentionDays: number; backedUpLabels: number }> {
+  const res = await studioFetch<{
+    ok: true;
+    deletedAt: number;
+    purgeAfter: number;
+    retentionDays: number;
+    backedUpLabels: number;
+  }>('/api/v2/studio/cancel-membership', {
+    method: 'POST',
+    token: session.token,
+    body: payload,
+  });
+  saveStudioSession(null);
+  return res;
 }
 
 export async function loginStudioAccount(payload: {

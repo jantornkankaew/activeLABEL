@@ -39,6 +39,7 @@ const loginGuard = createLoginGuard({ maxFailures: 5, lockMs: 15 * 60 * 1000 });
 const AUTH_PATHS = new Set([
   '/api/v2/studio/login',
   '/api/v2/studio/register',
+  '/api/v2/studio/restore',
   '/api/v2/studio/forgot-password',
   '/api/v2/studio/reset-password',
   '/api/v2/studio/oauth/complete',
@@ -75,6 +76,7 @@ const daemon = setInterval(() => {
     if (cfg.enabled && cfg.mode !== 'manual') {
       engine.runAutonomousCycle('scheduler');
     }
+    studioAuth.purgeExpiredDeletedAccounts();
   } catch (err) {
     console.error('[ERP-v2 scheduler error]', err.message);
   }
@@ -754,7 +756,35 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'POST' && pathname === '/api/v2/studio/register') {
       const body = await readJsonBody(req);
-      sendJson(res, 201, studioAuth.register(body));
+      const result = studioAuth.register({ ...body, ip });
+      sendJson(res, result.restored ? 200 : 201, result);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/restore') {
+      const body = await readJsonBody(req);
+      const emailKey = String(body.email || '').trim().toLowerCase();
+      const lock = loginGuard.isLocked(emailKey);
+      if (lock.locked) {
+        sendJson(
+          res,
+          429,
+          { ok: false, code: 'ACCOUNT_LOCKED', error: 'Too many failed attempts. Please wait 15 minutes.' },
+          { 'Retry-After': String(lock.retryAfterSec) },
+        );
+        return;
+      }
+      try {
+        const result = studioAuth.restoreAccount({ ...body, ip });
+        loginGuard.recordSuccess(emailKey);
+        sendJson(res, 200, result);
+      } catch (err) {
+        if (err.code === 'INVALID_CREDENTIALS') {
+          loginGuard.recordFailure(emailKey);
+          logSecurityEvent(db, 'STUDIO_RESTORE_FAIL', emailKey, ip, 'Invalid credentials');
+        }
+        throw err;
+      }
       return;
     }
 
@@ -867,6 +897,39 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/v2/studio/profile') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.updateProfile(auth, body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/change-password') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.changePassword(auth, { ...body, ip }));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/cancel-membership') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.cancelMembership(auth, { ...body, ip }));
+      return;
+    }
+
     /* ============ STUDIO ADMIN (ERP CONTROL TOWER) ============ */
     if (method === 'GET' && pathname === '/api/v2/studio/admin/overview') {
       sendJson(res, 200, studioAuth.getAdminOverview());
@@ -913,6 +976,7 @@ const server = http.createServer(async (req, res) => {
     if (err.code) payload.code = err.code;
     if (err.entitlements) payload.entitlements = err.entitlements;
     if (err.feature) payload.feature = err.feature;
+    if (err.recovery) payload.recovery = err.recovery;
     sendJson(res, status, payload);
   }
 });

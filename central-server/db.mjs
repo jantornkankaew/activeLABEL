@@ -556,6 +556,8 @@ export function openErpDatabase(dbFilePath) {
       status TEXT NOT NULL DEFAULT 'ACTIVE',
       upgrade_requested_plan TEXT DEFAULT '',
       upgrade_note TEXT DEFAULT '',
+      deleted_at INTEGER,
+      purge_after INTEGER,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
@@ -566,8 +568,11 @@ export function openErpDatabase(dbFilePath) {
       email TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
       full_name TEXT NOT NULL,
+      phone TEXT DEFAULT '',
       role TEXT NOT NULL DEFAULT 'owner',
       status TEXT NOT NULL DEFAULT 'ACTIVE',
+      deleted_at INTEGER,
+      purge_after INTEGER,
       last_login_at INTEGER,
       created_at INTEGER NOT NULL
     );
@@ -720,6 +725,11 @@ export function openErpDatabase(dbFilePath) {
     'ALTER TABLE service_tickets ADD COLUMN parts_bill_total REAL NOT NULL DEFAULT 0;',
     "ALTER TABLE service_tickets ADD COLUMN service_inv_no TEXT DEFAULT '';",
     "ALTER TABLE service_tickets ADD COLUMN customer_signoff TEXT DEFAULT '';",
+    "ALTER TABLE studio_users ADD COLUMN phone TEXT DEFAULT '';",
+    'ALTER TABLE studio_users ADD COLUMN deleted_at INTEGER;',
+    'ALTER TABLE studio_users ADD COLUMN purge_after INTEGER;',
+    'ALTER TABLE studio_orgs ADD COLUMN deleted_at INTEGER;',
+    'ALTER TABLE studio_orgs ADD COLUMN purge_after INTEGER;',
   ]) {
     try {
       sqlite.exec(ddl);

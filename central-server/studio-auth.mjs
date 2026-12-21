@@ -12,6 +12,8 @@ const FEATURE_KEYS = [
 
 const SESSION_TTL_SEC = 30 * 24 * 3600;
 const GRACE_TTL_SEC = 14 * 24 * 3600;
+const BACKUP_RETENTION_DAYS = 10;
+const BACKUP_RETENTION_SEC = BACKUP_RETENTION_DAYS * 86400;
 
 function nowSec() {
   return Math.floor(Date.now() / 1000);
@@ -93,8 +95,11 @@ function formatUser(row) {
     orgId: row.org_id,
     email: row.email,
     fullName: row.full_name,
+    phone: row.phone || '',
     role: row.role,
     status: row.status,
+    deletedAt: row.deleted_at ? Number(row.deleted_at) : null,
+    purgeAfter: row.purge_after ? Number(row.purge_after) : null,
     lastLoginAt: row.last_login_at ? Number(row.last_login_at) : null,
     createdAt: Number(row.created_at || 0),
   };
@@ -112,6 +117,8 @@ function formatOrg(row) {
     status: row.status,
     upgradeRequestedPlan: row.upgrade_requested_plan || '',
     upgradeNote: row.upgrade_note || '',
+    deletedAt: row.deleted_at ? Number(row.deleted_at) : null,
+    purgeAfter: row.purge_after ? Number(row.purge_after) : null,
     createdAt: Number(row.created_at || 0),
     updatedAt: Number(row.updated_at || 0),
   };
@@ -292,11 +299,60 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     seedDemoAccount();
   }
 
-  function register({ email, password, fullName, companyName }) {
+  function buildRecoveryInfo(userRow, orgRow, ts = nowSec()) {
+    const countRow = plain(sqlite.prepare('SELECT COUNT(*) AS cnt FROM studio_labels WHERE org_id = ?').get(orgRow.id));
+    const savedLabelsCount = Number(countRow?.cnt || 0);
+    const purgeAfter = Number(orgRow.purge_after || 0);
+    const daysRemaining = Math.max(1, Math.ceil((purgeAfter - ts) / 86400));
+    return {
+      email: userRow.email,
+      companyName: orgRow.name,
+      savedLabelsCount,
+      deletedAt: Number(orgRow.deleted_at || userRow.deleted_at || 0),
+      purgeAfter,
+      daysRemaining,
+    };
+  }
+
+  function purgeOrgHard(orgId, { actor = 'system', ip = '', reason = 'retention_expired' } = {}) {
+    tx(() => {
+      sqlite.prepare('DELETE FROM studio_labels WHERE org_id = ?').run(orgId);
+      sqlite.prepare('DELETE FROM studio_sessions WHERE org_id = ?').run(orgId);
+      sqlite
+        .prepare('DELETE FROM studio_oauth_identities WHERE user_id IN (SELECT id FROM studio_users WHERE org_id = ?)')
+        .run(orgId);
+      sqlite
+        .prepare('DELETE FROM studio_password_resets WHERE user_id IN (SELECT id FROM studio_users WHERE org_id = ?)')
+        .run(orgId);
+      sqlite.prepare('DELETE FROM studio_users WHERE org_id = ?').run(orgId);
+      sqlite.prepare('DELETE FROM studio_orgs WHERE id = ?').run(orgId);
+    });
+    logSecurityEvent(db, 'ACCOUNT_PURGED', actor, ip, `Org ${orgId} permanently purged (${reason})`);
+  }
+
+  function purgeExpiredDeletedAccounts(nowOverrideSec) {
+    const ts = nowOverrideSec !== undefined ? Number(nowOverrideSec) : nowSec();
+    const expiredOrgs = plainAll(
+      sqlite
+        .prepare("SELECT id, name FROM studio_orgs WHERE status = 'PENDING_DELETE' AND purge_after IS NOT NULL AND purge_after <= ?")
+        .all(ts),
+    );
+    const purgedOrgIds = [];
+    for (const org of expiredOrgs) {
+      purgeOrgHard(org.id, { actor: 'system', reason: `purge_after <= ${ts}` });
+      purgedOrgIds.push(org.id);
+    }
+    return { ok: true, purgedCount: purgedOrgIds.length, purgedOrgIds };
+  }
+
+  function register({ email, password, fullName, companyName, phone = '', restoreData = false, discardBackup = false, ip = '' }) {
+    purgeExpiredDeletedAccounts();
+
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPassword = String(password || '');
     const cleanName = String(fullName || '').trim();
     const cleanCompany = String(companyName || '').trim() || cleanName;
+    const cleanPhone = String(phone || '').trim().slice(0, 40);
 
     if (!isValidEmail(cleanEmail)) {
       throw httpError('Please enter a valid email address.', 400, 'INVALID_EMAIL');
@@ -306,12 +362,64 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
       throw httpError('Please enter your full name.', 400, 'MISSING_NAME');
     }
 
-    const dup = sqlite.prepare('SELECT id FROM studio_users WHERE email = ?').get(cleanEmail);
-    if (dup) {
-      throw httpError('An account with this email already exists.', 409, 'EMAIL_EXISTS');
+    const ts = nowSec();
+    const dupUser = plain(sqlite.prepare('SELECT * FROM studio_users WHERE email = ?').get(cleanEmail));
+    if (dupUser) {
+      const dupOrg = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(dupUser.org_id));
+      const isRecoverable =
+        dupUser.status === 'PENDING_DELETE' &&
+        dupOrg &&
+        dupOrg.status === 'PENDING_DELETE' &&
+        Number(dupOrg.purge_after || 0) > ts;
+
+      if (isRecoverable) {
+        if (restoreData) {
+          const restoredLabelsRow = plain(
+            sqlite.prepare('SELECT COUNT(*) AS cnt FROM studio_labels WHERE org_id = ?').get(dupOrg.id),
+          );
+          const restoredLabelsCount = Number(restoredLabelsRow?.cnt || 0);
+          const token = tx(() => {
+            sqlite
+              .prepare(
+                `UPDATE studio_orgs
+                 SET name = ?, status = 'ACTIVE', deleted_at = NULL, purge_after = NULL, updated_at = ?
+                 WHERE id = ?`,
+              )
+              .run(cleanCompany, ts, dupOrg.id);
+            sqlite
+              .prepare(
+                `UPDATE studio_users
+                 SET full_name = ?, phone = ?, password_hash = ?, status = 'ACTIVE', deleted_at = NULL, purge_after = NULL, last_login_at = ?
+                 WHERE id = ?`,
+              )
+              .run(cleanName, cleanPhone || dupUser.phone || '', hashPassword(cleanPassword), ts, dupUser.id);
+            if (dupOrg.customer_id) {
+              sqlite.prepare('UPDATE customers SET name = ? WHERE id = ?').run(cleanCompany, dupOrg.customer_id);
+            }
+            return createSessionRow(dupUser.id, dupOrg.id);
+          });
+          logSecurityEvent(db, 'ACCOUNT_RESTORED', cleanEmail, ip, `Restored via register (${restoredLabelsCount} labels)`);
+          const org = formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(dupOrg.id)));
+          const user = formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(dupUser.id)));
+          const entitlements = computeEntitlements(dupOrg.id);
+          return { ok: true, restored: true, restoredLabelsCount, token, user, org, entitlements };
+        }
+        if (discardBackup) {
+          purgeOrgHard(dupOrg.id, { actor: cleanEmail, ip, reason: 'discarded_on_reregister' });
+        } else {
+          const recovery = buildRecoveryInfo(dupUser, dupOrg, ts);
+          throw httpError(
+            `บัญชีนี้ถูกยกเลิกและมีข้อมูลสำรอง ${recovery.savedLabelsCount} ฉลาก (เหลืออีก ${recovery.daysRemaining} วัน) ต้องการกู้คืนข้อมูลเดิมหรือไม่?`,
+            409,
+            'ACCOUNT_RECOVERABLE',
+            { recovery },
+          );
+        }
+      } else {
+        throw httpError('An account with this email already exists.', 409, 'EMAIL_EXISTS');
+      }
     }
 
-    const ts = nowSec();
     const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
     const customerId = `CUST-ST-${suffix}`;
     const orgId = `ORG-${suffix}`;
@@ -338,10 +446,10 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
 
       sqlite
         .prepare(
-          `INSERT INTO studio_users (id, org_id, email, password_hash, full_name, role, status, last_login_at, created_at)
-           VALUES (?, ?, ?, ?, ?, 'owner', 'ACTIVE', ?, ?)`,
+          `INSERT INTO studio_users (id, org_id, email, password_hash, full_name, phone, role, status, last_login_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'owner', 'ACTIVE', ?, ?)`,
         )
-        .run(userId, orgId, cleanEmail, hashPassword(cleanPassword), cleanName, ts, ts);
+        .run(userId, orgId, cleanEmail, hashPassword(cleanPassword), cleanName, cleanPhone, ts, ts);
 
       return createSessionRow(userId, orgId);
     });
@@ -354,22 +462,33 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
   }
 
   function login({ email, password }) {
+    purgeExpiredDeletedAccounts();
+
     const cleanEmail = String(email || '').trim().toLowerCase();
     const cleanPassword = String(password || '');
+    const ts = nowSec();
 
     const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE email = ?').get(cleanEmail));
     if (!userRow || !verifyPassword(cleanPassword, userRow.password_hash)) {
       throw httpError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
     }
+    const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(userRow.org_id));
+    if (userRow.status === 'PENDING_DELETE' && orgRow && orgRow.status === 'PENDING_DELETE' && Number(orgRow.purge_after || 0) > ts) {
+      const recovery = buildRecoveryInfo(userRow, orgRow, ts);
+      throw httpError(
+        `บัญชีนี้อยู่ระหว่างรอการลบ (สำรองข้อมูลไว้ ${recovery.savedLabelsCount} ฉลาก · เหลืออีก ${recovery.daysRemaining} วัน) กดกู้คืนเพื่อกลับมาใช้งานได้ทันที`,
+        403,
+        'ACCOUNT_RECOVERABLE',
+        { recovery },
+      );
+    }
     if (userRow.status !== 'ACTIVE') {
       throw httpError('This user account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
     }
-    const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(userRow.org_id));
     if (!orgRow || orgRow.status !== 'ACTIVE') {
       throw httpError('This organization account is suspended.', 403, 'ORG_SUSPENDED');
     }
 
-    const ts = nowSec();
     sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userRow.id);
     const token = createSessionRow(userRow.id, userRow.org_id);
     const refreshedUser = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userRow.id));
@@ -380,6 +499,149 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
       user: formatUser(refreshedUser),
       org: formatOrg(orgRow),
       entitlements: computeEntitlements(orgRow.id),
+    };
+  }
+
+  function restoreAccount({ email, password, ip = '' }) {
+    purgeExpiredDeletedAccounts();
+
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+    const ts = nowSec();
+
+    const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE email = ?').get(cleanEmail));
+    if (!userRow || !verifyPassword(cleanPassword, userRow.password_hash)) {
+      throw httpError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
+    }
+    const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(userRow.org_id));
+    if (!orgRow || userRow.status !== 'PENDING_DELETE' || orgRow.status !== 'PENDING_DELETE') {
+      throw httpError('This account is not pending deletion.', 400, 'NOT_RECOVERABLE');
+    }
+    if (Number(orgRow.purge_after || 0) <= ts) {
+      purgeOrgHard(orgRow.id, { actor: 'system', ip, reason: 'expired_on_restore' });
+      throw httpError('The 10-day backup retention period has expired and data was permanently deleted.', 410, 'BACKUP_EXPIRED');
+    }
+
+    const countRow = plain(sqlite.prepare('SELECT COUNT(*) AS cnt FROM studio_labels WHERE org_id = ?').get(orgRow.id));
+    const restoredLabelsCount = Number(countRow?.cnt || 0);
+
+    const token = tx(() => {
+      sqlite
+        .prepare("UPDATE studio_orgs SET status = 'ACTIVE', deleted_at = NULL, purge_after = NULL, updated_at = ? WHERE id = ?")
+        .run(ts, orgRow.id);
+      sqlite
+        .prepare("UPDATE studio_users SET status = 'ACTIVE', deleted_at = NULL, purge_after = NULL, last_login_at = ? WHERE id = ?")
+        .run(ts, userRow.id);
+      return createSessionRow(userRow.id, orgRow.id);
+    });
+
+    logSecurityEvent(db, 'ACCOUNT_RESTORED', cleanEmail, ip, `Restored via login (${restoredLabelsCount} labels)`);
+    return {
+      ok: true,
+      restored: true,
+      restoredLabelsCount,
+      token,
+      user: formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userRow.id))),
+      org: formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgRow.id))),
+      entitlements: computeEntitlements(orgRow.id),
+    };
+  }
+
+  function updateProfile(auth, { fullName, companyName, phone }) {
+    const cleanName = String(fullName ?? auth.user.fullName ?? '').trim().slice(0, 120);
+    const cleanCompany = String(companyName ?? auth.org.name ?? '').trim().slice(0, 160) || cleanName;
+    const cleanPhone = String(phone ?? auth.user.phone ?? '').trim().slice(0, 40);
+    if (!cleanName) {
+      throw httpError('Please enter your full name.', 400, 'MISSING_NAME');
+    }
+    const ts = nowSec();
+    tx(() => {
+      sqlite.prepare('UPDATE studio_users SET full_name = ?, phone = ? WHERE id = ?').run(cleanName, cleanPhone, auth.user.id);
+      sqlite.prepare('UPDATE studio_orgs SET name = ?, updated_at = ? WHERE id = ?').run(cleanCompany, ts, auth.org.id);
+      if (auth.org.customerId) {
+        sqlite.prepare('UPDATE customers SET name = ? WHERE id = ?').run(cleanCompany, auth.org.customerId);
+      }
+    });
+    return {
+      ok: true,
+      user: formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(auth.user.id))),
+      org: formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(auth.org.id))),
+      entitlements: computeEntitlements(auth.org.id),
+    };
+  }
+
+  function changePassword(auth, { currentPassword, newPassword, ip = '' }) {
+    const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(auth.user.id));
+    if (!userRow || !verifyPassword(String(currentPassword || ''), userRow.password_hash)) {
+      throw httpError('รหัสผ่านปัจจุบันไม่ถูกต้อง', 401, 'INVALID_CURRENT_PASSWORD');
+    }
+    validateStrongPassword(newPassword);
+
+    const currentTokenHash = pqHashHex(auth.token);
+    let revokedOtherSessions = 0;
+    tx(() => {
+      sqlite.prepare('UPDATE studio_users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), auth.user.id);
+      const delRes = sqlite
+        .prepare('DELETE FROM studio_sessions WHERE user_id = ? AND token != ?')
+        .run(auth.user.id, currentTokenHash);
+      revokedOtherSessions = Number(delRes?.changes || 0);
+    });
+    logSecurityEvent(db, 'PASSWORD_CHANGED', auth.user.email, ip, `Revoked ${revokedOtherSessions} other sessions`);
+    return {
+      ok: true,
+      revokedOtherSessions,
+      message: 'เปลี่ยนรหัสผ่านเรียบร้อยแล้ว และออกจากระบบอุปกรณ์อื่นทั้งหมด',
+    };
+  }
+
+  function cancelMembership(auth, { currentPassword = '', confirmText = '', reason = '', ip = '' }) {
+    const rawConfirm = String(confirmText || '').trim();
+    const isConfirmed =
+      rawConfirm.toUpperCase() === 'DELETE' || rawConfirm.toLowerCase() === auth.user.email.toLowerCase();
+    if (!isConfirmed) {
+      throw httpError('กรุณาพิมพ์ DELETE หรืออีเมลของบัญชีเพื่อยืนยันการยกเลิกสมาชิก', 400, 'CONFIRMATION_REQUIRED');
+    }
+
+    const oauthCountRow = plain(
+      sqlite.prepare('SELECT COUNT(*) AS cnt FROM studio_oauth_identities WHERE user_id = ?').get(auth.user.id),
+    );
+    const isPasswordAccount = Number(oauthCountRow?.cnt || 0) === 0;
+    if (isPasswordAccount || currentPassword) {
+      const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(auth.user.id));
+      if (!userRow || !verifyPassword(String(currentPassword || ''), userRow.password_hash)) {
+        throw httpError('รหัสผ่านปัจจุบันไม่ถูกต้อง', 401, 'INVALID_CURRENT_PASSWORD');
+      }
+    }
+
+    const ts = nowSec();
+    const purgeAfter = ts + BACKUP_RETENTION_SEC;
+    const countRow = plain(sqlite.prepare('SELECT COUNT(*) AS cnt FROM studio_labels WHERE org_id = ?').get(auth.org.id));
+    const backedUpLabels = Number(countRow?.cnt || 0);
+
+    tx(() => {
+      sqlite
+        .prepare("UPDATE studio_orgs SET status = 'PENDING_DELETE', deleted_at = ?, purge_after = ?, updated_at = ? WHERE id = ?")
+        .run(ts, purgeAfter, ts, auth.org.id);
+      sqlite
+        .prepare("UPDATE studio_users SET status = 'PENDING_DELETE', deleted_at = ?, purge_after = ? WHERE org_id = ?")
+        .run(ts, purgeAfter, auth.org.id);
+      sqlite.prepare('DELETE FROM studio_sessions WHERE org_id = ?').run(auth.org.id);
+    });
+
+    logSecurityEvent(
+      db,
+      'MEMBERSHIP_CANCELLED',
+      auth.user.email,
+      ip,
+      `10-day backup until ${purgeAfter}; ${backedUpLabels} labels; reason=${String(reason || '').slice(0, 120)}`,
+    );
+
+    return {
+      ok: true,
+      deletedAt: ts,
+      purgeAfter,
+      retentionDays: BACKUP_RETENTION_DAYS,
+      backedUpLabels,
     };
   }
 
@@ -544,8 +806,13 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
       const ent = computeEntitlements(o.id);
       const orgUsers = users.filter((u) => u.orgId === o.id);
       const owner = orgUsers.find((u) => u.role === 'owner') || orgUsers[0] || null;
+      const purgeDaysRemaining =
+        o.status === 'PENDING_DELETE' && o.purge_after
+          ? Math.max(0, Math.ceil((Number(o.purge_after) - nowSec()) / 86400))
+          : null;
       return {
         ...formatOrg(o),
+        purgeDaysRemaining,
         planName: ent.planName,
         priceThb: ent.priceThb,
         maxLabels: ent.maxLabels,
@@ -904,6 +1171,11 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
   return {
     register,
     login,
+    restoreAccount,
+    updateProfile,
+    changePassword,
+    cancelMembership,
+    purgeExpiredDeletedAccounts,
     authenticate,
     logout,
     listPlans,
