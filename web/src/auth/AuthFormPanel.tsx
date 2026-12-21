@@ -15,6 +15,7 @@ import './auth.css';
 interface AuthFormPanelProps {
   initialTab?: 'login' | 'register';
   preselectedPlan?: string;
+  onTabChange?: (tab: 'login' | 'register') => void;
   onAuthenticated: (session: StudioSession) => void;
 }
 
@@ -92,6 +93,7 @@ const PROVIDER_META: Record<OAuthProviderId, { label: string; color: string }> =
 export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   initialTab = 'login',
   preselectedPlan,
+  onTabChange,
   onAuthenticated,
 }) => {
   const [tab, setTab] = useState<'login' | 'register'>(initialTab);
@@ -175,14 +177,19 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
     }
   };
 
+  const switchTab = (next: 'login' | 'register') => {
+    setTab(next);
+    setError(null);
+    setShowForgotHelp(false);
+    onTabChange?.(next);
+  };
+
   const fillDemo = () => {
     setActiveOAuth(null);
-    setTab('login');
+    switchTab('login');
     setEmail('demo@siamfresh.co.th');
     setPassword('demo1234');
     setConfirmPassword('');
-    setShowForgotHelp(false);
-    setError(null);
   };
 
   const activeProviderInfo = providers.find((p) => p.id === activeOAuth);
@@ -374,11 +381,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
           role="tab"
           aria-selected={tab === 'login'}
           className={`sa-tab ${tab === 'login' ? 'active' : ''}`}
-          onClick={() => {
-            setTab('login');
-            setError(null);
-            setShowForgotHelp(false);
-          }}
+          onClick={() => switchTab('login')}
         >
           เข้าสู่ระบบ
         </button>
@@ -387,11 +390,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
           role="tab"
           aria-selected={tab === 'register'}
           className={`sa-tab ${tab === 'register' ? 'active' : ''}`}
-          onClick={() => {
-            setTab('register');
-            setError(null);
-            setShowForgotHelp(false);
-          }}
+          onClick={() => switchTab('register')}
         >
           สมัครสมาชิกฟรี
         </button>
@@ -524,16 +523,17 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
         </button>
       </form>
 
-      <div className="sa-foot-row">
-        <button type="button" className="sa-btn-secondary" onClick={fillDemo}>
-          ใช้บัญชี Demo
+      <div className="sa-foot-links">
+        <button type="button" className="sa-foot-link" onClick={fillDemo}>
+          ทดลองด้วยบัญชี Demo
         </button>
+        <span aria-hidden="true">·</span>
         <button
           type="button"
-          className="sa-btn-secondary"
+          className="sa-foot-link"
           onClick={() => onAuthenticated(createGuestSession())}
         >
-          ใช้งานทันที (Local)
+          ใช้งานบนเครื่องทันที (Local)
         </button>
       </div>
     </>

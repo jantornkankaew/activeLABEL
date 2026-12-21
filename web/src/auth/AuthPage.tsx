@@ -1,5 +1,5 @@
-import React from 'react';
-import { ArrowLeft, Check } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check } from 'lucide-react';
 import { BrandLogo } from '../editor/BrandLogo';
 import { LabelSvgRenderer } from '../editor/LabelSvgRenderer';
 import { SHOWCASE_LABELS } from '../landing/showcaseLabels';
@@ -20,39 +20,51 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onBack,
   onAuthenticated,
 }) => {
+  const [activeTab, setActiveTab] = useState<'login' | 'register'>(initialTab);
   const sampleTpl = SHOWCASE_LABELS[0];
 
   return (
     <div className="sa-page">
-      {/* Left Brand Showcase Panel */}
+      {/* Left Obsidian Showcase Panel */}
       <aside className="sa-showcase">
-        <div className="sa-showcase-top">
-          <div className="sa-brand-pill">
+        <div>
+          <button
+            type="button"
+            className="sa-brand-btn sa-dark-brand"
+            onClick={onBack}
+            title="กลับหน้าแรก activeLABEL"
+            aria-label="activeLABEL home"
+          >
             <BrandLogo />
-          </div>
-          <button type="button" className="sa-back-btn" onClick={onBack}>
-            <ArrowLeft size={14} /> กลับหน้าแรก
           </button>
         </div>
 
         <div className="sa-showcase-hero">
-          <h1>ออกแบบฉลากได้ง่ายกว่าที่เคย ใช้ฟรี มี AI ช่วยทำ</h1>
+          <div className="sa-showcase-eyebrow">
+            <span className="sa-live-dot" />
+            <span>Free Plan · AI Label Studio</span>
+          </div>
+
+          <h1>
+            ออกแบบฉลากด้วย AI<br />
+            <span className="sa-grad">เริ่มใช้ฟรีได้ทันที</span>
+          </h1>
           <p>
-            สมัครใช้งานฟรีในไม่กี่วินาทีด้วย Google, Microsoft, LINE, Apple หรืออีเมล
-            ครบทั้ง AI ช่วยออกแบบ รันเลขต่อเนื่อง พิมพ์จำนวนมาก และพร้อมขยายเป็นทีมได้ทันที
+            สมัครง่ายในไม่กี่วินาทีด้วย Google, Microsoft, LINE, Apple หรืออีเมล
+            ครบทั้งแม่แบบ 15+ อุตสาหกรรม รันเลขต่อเนื่อง และพร้อมขยายเป็นทีมได้ทันที
           </p>
 
           <div className="sa-trust-list">
             <div className="sa-trust-item">
-              <span className="sa-trust-ico"><Check size={13} /></span>
+              <span className="sa-trust-ico"><Check size={12} /></span>
               <span>ใช้ฟรีตลอดชีพ (สูงสุด 10 ฉลาก) ไม่ต้องใช้บัตรเครดิต</span>
             </div>
             <div className="sa-trust-item">
-              <span className="sa-trust-ico"><Check size={13} /></span>
+              <span className="sa-trust-ico"><Check size={12} /></span>
               <span>โยนรูปหรือพิมพ์บอกให้ AI ช่วยจัดวางฉลากให้อัตโนมัติ</span>
             </div>
             <div className="sa-trust-item">
-              <span className="sa-trust-ico"><Check size={13} /></span>
+              <span className="sa-trust-ico"><Check size={12} /></span>
               <span>รองรับ 2–4 ดวงต่อแถว รันเลขต่อเนื่อง และใช้งานออฟไลน์ได้</span>
             </div>
           </div>
@@ -60,14 +72,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
         <div className="sa-showcase-preview">
           <div className="sa-showcase-svg">
-            <LabelSvgRenderer doc={sampleTpl.doc} widthPx={220} heightPx={128} />
+            <LabelSvgRenderer doc={sampleTpl.doc} widthPx={228} heightPx={133} />
           </div>
           <div style={{ minWidth: 160 }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700 }}>{sampleTpl.doc.title}</div>
-            <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.85)', marginTop: 3 }}>
-              {sampleTpl.doc.width} × {sampleTpl.doc.height} mm · {sampleTpl.doc.settings.dpi} DPI
+            <div style={{ fontSize: 14, fontWeight: 700 }}>{sampleTpl.doc.title}</div>
+            <div style={{ fontSize: 12, color: 'rgba(203,213,225,0.85)', marginTop: 4 }}>
+              {sampleTpl.doc.width} × {sampleTpl.doc.height} mm · EAN-13
             </div>
-            <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.75)', marginTop: 6 }}>
+            <div style={{ fontSize: 11.5, color: '#a3e635', fontWeight: 600, marginTop: 8 }}>
               ✓ พร้อมใช้งานและแชร์ต่อได้ทันที
             </div>
           </div>
@@ -78,30 +90,36 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         </div>
       </aside>
 
-      {/* Right Auth Form Card */}
+      {/* Right Porcelain Auth Card */}
       <main className="sa-page-right">
         <div className="sa-page-card">
-          <button
-            type="button"
-            className="sa-btn-secondary sa-mobile-back"
-            style={{ alignSelf: 'flex-start' }}
-            onClick={onBack}
-          >
-            <ArrowLeft size={14} /> กลับหน้าแรก
-          </button>
+          <div className="sa-mobile-brand">
+            <button
+              type="button"
+              className="sa-brand-btn"
+              onClick={onBack}
+              title="กลับหน้าแรก activeLABEL"
+              aria-label="activeLABEL home"
+            >
+              <BrandLogo />
+            </button>
+          </div>
 
-          <div>
+          <div className="sa-card-head">
             <h2 className="sa-title">
-              {initialTab === 'register' ? 'สร้างบัญชี activeLABEL ฟรี' : 'ยินดีต้อนรับกลับมา'}
+              {activeTab === 'register' ? 'สร้างบัญชี activeLABEL ฟรี' : 'ยินดีต้อนรับกลับมา'}
             </h2>
             <p className="sa-sub">
-              เลือกเข้าสู่ระบบด้วยบัญชีโซเชียล หรือใช้อีเมลของคุณด้านล่าง
+              {activeTab === 'register'
+                ? 'เลือกวิธีสมัครด้วยโซเชียลหรืออีเมลของคุณ'
+                : 'เข้าสู่ระบบด้วยบัญชีโซเชียลหรืออีเมลของคุณ'}
             </p>
           </div>
 
           <AuthFormPanel
             initialTab={initialTab}
             preselectedPlan={preselectedPlan}
+            onTabChange={setActiveTab}
             onAuthenticated={onAuthenticated}
           />
         </div>
