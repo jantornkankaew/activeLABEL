@@ -105,8 +105,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </a>
 
           <nav className="lp-nav-links" aria-label="Landing Navigation">
-            <a href="#stage">Printhead Stage</a>
-            <a href="#architecture">สถาปัตยกรรม</a>
+            <a href="#stage">ทดลองตัวอย่าง</a>
+            <a href="#architecture">ความสามารถ</a>
             <a href="#pricing">แพ็กเกจราคา</a>
             <a href="#enterprise">สำหรับองค์กร</a>
           </nav>
@@ -136,18 +136,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="lp-hero-inner">
             <div className="lp-eyebrow">
               <span className="lp-live-dot" />
-              <span>Universal Auto-ID · 1-Bit Thermal Precision</span>
+              <span>เริ่มต้นใช้งานฟรี · ออกแบบฉลากด้วย AI ในไม่กี่วินาที</span>
             </div>
 
             <h1 className="lp-hero-title">
-              ความแม่นยำระดับหัวพิมพ์<br />
-              <span className="lp-grad">ออกแบบฉลากให้คมชัดทุกจุด</span>
+              ออกแบบฉลากระดับมืออาชีพ<br />
+              <span className="lp-grad">ใช้ง่าย ใช้ฟรี มี AI ช่วยทำ</span>
             </h1>
 
             <p className="lp-hero-sub">
-              <strong>activeLABEL Studio</strong> แพลตฟอร์มออกแบบฉลากบาร์โค้ดขนาดมิลลิเมตรจริง
-              จำลองภาพ 1-Bit ตามหัวพิมพ์ 203 / 300 DPI ส่งออกขนาดเล็กที่สุดด้วย Z64
-              และสั่งพิมพ์ต่อเนื่องได้แม้ไม่มีอินเทอร์เน็ต
+              <strong>activeLABEL Studio</strong> แพลตฟอร์มออกแบบและพิมพ์ฉลากบาร์โค้ดยุคใหม่
+              แค่พิมพ์บอกหรือโยนรูปตัวอย่างให้ AI ช่วยจัดวางให้ทันที รองรับรันเลขต่อเนื่อง
+              2–4 ดวงต่อแถว พิมพ์จำนวนมาก และใช้งานฟรีได้ทันทีโดยไม่ต้องลงโปรแกรม
             </p>
 
             <div className="lp-hero-actions">
@@ -164,13 +164,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 className="lp-pill lp-pill-dark lp-pill-lg"
                 onClick={onContinueLocal}
               >
-                ทดลองใช้งานทันที
+                ลองออกแบบทันที
               </button>
             </div>
 
             <div className="lp-hero-submeta">
-              <span>✓ ฟรี 10 ฉลาก ไม่ต้องใช้บัตรเครดิต</span>
-              <span>✓ เชื่อมต่อ Google · Microsoft · LINE · Apple</span>
+              <span>✓ ใช้ฟรีตลอดชีพ (สูงสุด 10 ฉลาก) ไม่ต้องผูกบัตร</span>
+              <span>✓ สมัครง่ายด้วย Google · Microsoft · LINE · Apple</span>
               <button
                 type="button"
                 className="lp-demo-link"
@@ -200,7 +200,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     color: 'rgba(148,163,184,0.85)',
                   }}
                 >
-                  LIVE PRINTHEAD PREVIEW
+                  LIVE STUDIO PREVIEW
                 </span>
               </div>
 
@@ -298,30 +298,30 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
               <span className="lp-pass-chip">
                 <ShieldCheck size={13} />
-                {renderMode === 'thermal1bit' ? '1-Bit Printhead Exact' : 'ISO/IEC Readable'}
+                {renderMode === 'thermal1bit' ? 'พรีวิวก่อนพิมพ์จริง' : 'พร้อมใช้งานและสั่งพิมพ์ทันที'}
               </span>
             </div>
           </div>
         </section>
 
-        {/* Tesla Engineering Metrics Strip */}
-        <section className="lp-metrics-band" aria-label="Technical Specifications">
+        {/* Key Highlights Strip */}
+        <section className="lp-metrics-band" aria-label="Platform Highlights">
           <div className="lp-metrics-grid">
             <div className="lp-metric">
-              <div className="lp-metric-val">0.085 mm</div>
-              <div className="lp-metric-lbl">ความละเอียดหัวพิมพ์ระดับจุด (300 DPI)</div>
+              <div className="lp-metric-val">฿0</div>
+              <div className="lp-metric-lbl">เริ่มต้นใช้งานฟรี ไม่มีวันหมดอายุ</div>
             </div>
             <div className="lp-metric">
-              <div className="lp-metric-val">1-Bit</div>
-              <div className="lp-metric-lbl">ZPL Z64 / TSPL Binary ไม่สูญเสียความคม</div>
+              <div className="lp-metric-val">AI</div>
+              <div className="lp-metric-lbl">โยนรูปหรือพิมพ์บอก สร้างฉลากให้อัตโนมัติ</div>
             </div>
             <div className="lp-metric">
-              <div className="lp-metric-val">2–4×</div>
-              <div className="lp-metric-lbl">จัดวางดวงฉลากต่อแถวอัตโนมัติ</div>
+              <div className="lp-metric-val">15+</div>
+              <div className="lp-metric-lbl">แม่แบบสำเร็จรูป ครอบคลุมทุกอุตสาหกรรม</div>
             </div>
             <div className="lp-metric">
-              <div className="lp-metric-val">100%</div>
-              <div className="lp-metric-lbl">พิมพ์งานต่อเนื่องได้แม้ไม่มีอินเทอร์เน็ต</div>
+              <div className="lp-metric-val">3 คลิก</div>
+              <div className="lp-metric-lbl">ออกแบบ รันเลขต่อเนื่อง และสั่งพิมพ์ทันที</div>
             </div>
           </div>
         </section>
@@ -329,64 +329,66 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* Apple Porcelain Bento Grid */}
         <section id="architecture" className="lp-bento-band">
           <div className="lp-section-head">
-            <div className="lp-kicker">Precision Architecture</div>
-            <h2>เรียบง่ายภายนอก วิศวกรรมระดับอุตสาหกรรมภายใน</h2>
+            <div className="lp-kicker">Capabilities &amp; AI</div>
+            <h2>ครบทุกความสามารถ ใช้ง่ายกว่าที่เคย มี AI เป็นผู้ช่วย</h2>
             <p>
-              ออกแบบครั้งเดียว ได้ทั้งความเที่ยงตรงบนหน้าจอและการพิมพ์จริงที่เครื่องอ่านบาร์โค้ดสแกนติดทุกดวง
+              ไม่ว่าคุณจะเป็นร้านค้าออนไลน์ โรงงาน หรือคลังสินค้า
+              ก็ออกแบบและพิมพ์ฉลากได้จบในที่เดียว โดยไม่ต้องมีพื้นฐานกราฟิก
             </p>
           </div>
 
           <div className="lp-bento-grid">
-            {/* Large Obsidian Bento */}
+            {/* Large Obsidian AI Bento */}
             <article className="lp-bento span-7 obsidian">
               <div className="lp-bento-ico dark">
-                <Ruler size={21} />
+                <Sparkles size={21} />
               </div>
-              <h3>Physical mm &amp; Multi-Across Roll Engine</h3>
+              <h3>AI ออกแบบฉลากจากคำสั่งและรูปภาพ</h3>
               <p>
-                แยก Paper Size ออกจาก Label Size อย่างถูกต้อง กำหนดขอบซ้าย-ขวา-บน-ล่างและ Gap
-                ระหว่างดวง พร้อมคำนวณจำนวน 2, 3, 4 ดวงต่อแถวให้ตรงกับม้วนจริง
+                แค่พิมพ์บอกว่าต้องการฉลากแบบไหน หรืออัปโหลดรูปฉลากเดิม
+                AI จะถอดโครงสร้าง ข้อความ และบาร์โค้ดให้พร้อมแก้ไขและพิมพ์ได้ทันที
               </p>
               <div className="lp-across-demo" aria-hidden="true">
-                {[1, 2, 3].map((n) => (
-                  <div key={n} className="lp-mini-tag">
-                    <span>SKU-1004{n}</span>
+                {['ฉลากราคา', 'ใบปะหน้า', 'ฉลากสินค้า'].map((lbl, idx) => (
+                  <div key={lbl} className="lp-mini-tag">
+                    <span>{lbl}</span>
                     <div className="lp-mini-bars" />
-                    <span style={{ color: '#64748b' }}>40 × 22 mm</span>
+                    <span style={{ color: '#64748b' }}>AI Ready #{idx + 1}</span>
                   </div>
                 ))}
               </div>
             </article>
 
-            {/* Verifier Bento */}
+            {/* Free & Easy Bento */}
             <article className="lp-bento span-5 pure">
               <div className="lp-bento-ico green">
                 <Barcode size={21} />
               </div>
-              <h3>1-Bit Barcode Verifier</h3>
+              <h3>ใช้ฟรี ใช้ง่าย เปิดเว็บเริ่มทำได้ทันที</h3>
               <p>
-                คำนวณ X-dimension, mil และ integer dots/module พร้อมทดสอบถอดรหัสบาร์โค้ดและ QR
-                จากภาพ 1-Bit จริงก่อนส่งพิมพ์
+                ไม่ต้องติดตั้งโปรแกรมให้ยุ่งยาก สมัครฟรีในไม่กี่วินาทีด้วย
+                Google, LINE, Microsoft หรือ Apple พร้อมแม่แบบพร้อมใช้กว่า 15 อุตสาหกรรม
               </p>
               <div className="lp-spec-chips">
                 <div className="lp-spec-box">
-                  <small>X-DIM @ 203 DPI</small>
-                  <b>0.375 mm · 14.8 mil</b>
+                  <small>FREE PLAN</small>
+                  <b>฿0 / ตลอดชีพ (10 ฉลาก)</b>
                 </div>
                 <div className="lp-spec-box">
-                  <small>MODULE SNAP</small>
-                  <b>3 dots/mod (Crisp)</b>
+                  <small>QUICK START</small>
+                  <b>เปิดเว็บใช้งานได้ทันที</b>
                 </div>
               </div>
             </article>
 
             <article className="lp-bento span-4 ice">
               <div className="lp-bento-ico green">
-                <Sparkles size={21} />
+                <Ruler size={21} />
               </div>
-              <h3>AI Image-to-Label</h3>
+              <h3>จัดวาง 2–4 ดวงต่อแถวอัตโนมัติ</h3>
               <p>
-                ลากรูปตัวอย่างฉลากหรือพิมพ์คำสั่งภาษาไทย เพื่อให้ AI ถอด Layout ฟอนต์และบาร์โค้ดให้อัตโนมัติ
+                ตั้งค่าขนาดกระดาษ ขนาดดวง ขอบ และช่องว่างได้อิสระ
+                พรีวิวเห็นหน้าตาจริงก่อนพิมพ์ทุกครั้ง
               </p>
             </article>
 
@@ -394,9 +396,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="lp-bento-ico">
                 <Cpu size={21} />
               </div>
-              <h3>Serialization &amp; Batch</h3>
+              <h3>รันเลขต่อเนื่อง &amp; พิมพ์จากไฟล์ข้อมูล</h3>
               <p>
-                รันเลขต่อเนื่องพร้อมจำค่าล่าสุดไว้พิมพ์ต่อรอบหน้า และรองรับ Batch CSV/Excel ในแพ็กเกจ Pro
+                สร้างเลข Serial อัตโนมัติพร้อมจำเลขล่าสุด
+                และนำเข้าข้อมูลจำนวนมากจาก CSV/Excel ได้ในไม่กี่คลิก
               </p>
             </article>
 
@@ -404,9 +407,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="lp-bento-ico">
                 <Radio size={21} />
               </div>
-              <h3>RAIN UHF RFID &amp; GS1</h3>
+              <h3>ครบทั้ง Barcode, QR &amp; RFID</h3>
               <p>
-                โครงสร้าง SGTIN-96 / SSCC-96 พร้อมฐานข้อมูลกันเลข EPC ซ้ำ แยกตรวจ Encode กับงานพิมพ์ชัดเจน
+                รองรับบาร์โค้ดและ QR มาตรฐานสากล รวมถึง RAIN UHF RFID
+                (SGTIN-96 / SSCC-96) พร้อมตรวจสอบก่อนพิมพ์
               </p>
             </article>
 
@@ -416,10 +420,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="lp-bento-ico" style={{ marginBottom: 10 }}>
                   <Users size={21} />
                 </div>
-                <h3>เริ่มใช้งานเดี่ยววันนี้ ขยายสู่ Team &amp; Autonomous ERP ได้ทันที</h3>
+                <h3>เริ่มฟรีแบบเดี่ยววันนี้ ขยายสู่ทีมและระบบ ERP อัตโนมัติได้ทันที</h3>
                 <p style={{ marginTop: 6 }}>
-                  ทุกบัญชีเชื่อมต่อฐานข้อมูลกลางรองรับ Company Template Library สำหรับองค์กรหลายสาขา
-                  การคุมแพ็กเกจ/โควตาโดยแอดมิน และการสั่งซื้อม้วนสติกเกอร์อัตโนมัติตามยอดพิมพ์จริง
+                  แชร์เทมเพลตให้พนักงานทั้งบริษัท คุมสิทธิ์แพ็กเกจจากศูนย์กลาง
+                  และสั่งเติมสต็อกสติกเกอร์ได้ในระบบเดียว
                 </p>
               </div>
               <button
@@ -438,19 +442,19 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <section className="lp-steps-band">
           <div className="lp-steps-grid">
             <div className="lp-step">
-              <span className="lp-step-num">01 · DESIGN</span>
-              <h3>ออกแบบขนาด mm จริง</h3>
-              <p>เลือกจากแม่แบบ 15+ อุตสาหกรรม หรือให้ AI ช่วยวางองค์ประกอบบน Canvas ขนาดจริง</p>
+              <span className="lp-step-num">01 · ASK AI OR TEMPLATE</span>
+              <h3>เลือกแม่แบบ หรือให้ AI ช่วยสร้าง</h3>
+              <p>โยนรูปฉลากเดิม พิมพ์คำสั่งภาษาไทย หรือเลือกจากแม่แบบ 15+ อุตสาหกรรม</p>
             </div>
             <div className="lp-step">
-              <span className="lp-step-num">02 · VERIFY</span>
-              <h3>ตรวจสอบคุณภาพ 1-Bit</h3>
-              <p>พรีวิวตามความละเอียดหัวพิมพ์ 203/300 DPI เพื่อความมั่นใจว่าสแกนติดตั้งแต่ดวงแรก</p>
+              <span className="lp-step-num">02 · EDIT EASILY</span>
+              <h3>ปรับแก้และใส่ข้อมูลได้ง่าย</h3>
+              <p>ลากวางข้อความ บาร์โค้ด QR รันเลขต่อเนื่อง และตั้งค่าจำนวนดวงต่อแถวได้ในไม่กี่คลิก</p>
             </div>
             <div className="lp-step">
-              <span className="lp-step-num">03 · PRINT &amp; SCALE</span>
-              <h3>พิมพ์เร็ว ไม่พึ่งคลาวด์</h3>
-              <p>ส่งพิมพ์แบบบีบอัด Z64/TSPL Binary พร้อมซิงก์เทมเพลตและขยายสู่ทีมในอนาคต</p>
+              <span className="lp-step-num">03 · PRINT FREE</span>
+              <h3>สั่งพิมพ์และบันทึกไว้ใช้ซ้ำได้ฟรี</h3>
+              <p>พิมพ์ตรงเข้าเครื่องพิมพ์บาร์โค้ด บันทึกไฟล์ไว้เรียกใช้ซ้ำ และแชร์ต่อให้ทีมได้เมื่อธุรกิจโต</p>
             </div>
           </div>
         </section>
@@ -527,10 +531,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
         {/* Obsidian Closing CTA */}
         <section className="lp-closing-band">
-          <h2>ออกแบบและพิมพ์ฉลากยุคใหม่ เริ่มต้นได้วันนี้</h2>
+          <h2>เริ่มออกแบบฉลากด้วย AI ฟรีได้เลยวันนี้</h2>
           <p>
-            สร้างบัญชีฟรีในไม่กี่วินาทีด้วย Google, Microsoft, LINE, Apple หรืออีเมลบริษัท
-            พร้อมใช้งานจริงทั้งบนเว็บและเครื่องพิมพ์บาร์โค้ดของคุณ
+            สมัครใช้งานฟรีในไม่กี่วินาทีด้วย Google, LINE, Microsoft, Apple หรืออีเมล
+            — ใช้ง่าย ครบทุกความสามารถ พร้อมเติบโตไปกับธุรกิจคุณ
           </p>
           <div className="lp-hero-actions" style={{ marginTop: 32 }}>
             <button

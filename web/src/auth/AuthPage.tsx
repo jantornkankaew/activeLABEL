@@ -38,24 +38,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         </div>
 
         <div className="sa-showcase-hero">
-          <h1>เริ่มออกแบบและพิมพ์ฉลากคมชัด 1-Bit ได้ในไม่กี่วินาที</h1>
+          <h1>ออกแบบฉลากได้ง่ายกว่าที่เคย ใช้ฟรี มี AI ช่วยทำ</h1>
           <p>
-            เชื่อมต่อบัญชีเดียวใช้ได้ทั้ง Google, Microsoft, LINE, Apple หรืออีเมลบริษัท
-            ซิงก์ฉลากของคุณและพร้อมขยายเป็นทีมเมื่อธุรกิจเติบโต
+            สมัครใช้งานฟรีในไม่กี่วินาทีด้วย Google, Microsoft, LINE, Apple หรืออีเมล
+            ครบทั้ง AI ช่วยออกแบบ รันเลขต่อเนื่อง พิมพ์จำนวนมาก และพร้อมขยายเป็นทีมได้ทันที
           </p>
 
           <div className="sa-trust-list">
             <div className="sa-trust-item">
               <span className="sa-trust-ico"><Check size={13} /></span>
-              <span>เริ่มฟรี 10 ฉลากทันที ไม่ต้องใช้บัตรเครดิต</span>
+              <span>ใช้ฟรีตลอดชีพ (สูงสุด 10 ฉลาก) ไม่ต้องใช้บัตรเครดิต</span>
             </div>
             <div className="sa-trust-item">
               <span className="sa-trust-ico"><Check size={13} /></span>
-              <span>บาร์โค้ดคมชัด 203 / 300 DPI พร้อม 2–4 ดวงต่อแถว</span>
+              <span>โยนรูปหรือพิมพ์บอกให้ AI ช่วยจัดวางฉลากให้อัตโนมัติ</span>
             </div>
             <div className="sa-trust-item">
               <span className="sa-trust-ico"><Check size={13} /></span>
-              <span>พิมพ์งานต่อเนื่องได้แม้ไม่มีอินเทอร์เน็ต</span>
+              <span>รองรับ 2–4 ดวงต่อแถว รันเลขต่อเนื่อง และใช้งานออฟไลน์ได้</span>
             </div>
           </div>
         </div>
@@ -70,7 +70,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               {sampleTpl.doc.width} × {sampleTpl.doc.height} mm · {sampleTpl.doc.settings.dpi} DPI
             </div>
             <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.75)', marginTop: 6 }}>
-              ✓ 1-Bit Thermal Verified
+              ✓ พร้อมใช้งานและแชร์ต่อได้ทันที
             </div>
           </div>
         </div>
