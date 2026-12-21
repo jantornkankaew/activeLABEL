@@ -6,7 +6,6 @@ import {
   Check,
   Cpu,
   Layers,
-  Printer,
   Radio,
   Ruler,
   ShieldCheck,
@@ -41,10 +40,10 @@ const FEATURE_ORDER: StudioFeatureKey[] = [
   'companyTemplates',
 ];
 
-const PREVIEW_IDS: Array<{ id: string; label: string }> = [
-  { id: 'retail-50x25', label: 'ราคาสินค้า' },
-  { id: 'ship-100x150', label: 'ใบปะหน้าขนส่ง' },
-  { id: 'food-60x40', label: 'อาหาร & อย.' },
+const PREVIEW_TEMPLATES: Array<{ id: string; label: string }> = [
+  { id: 'retail-50x25', label: 'Retail 50×25' },
+  { id: 'ship-100x150', label: 'Waybill 100×150' },
+  { id: 'food-60x40', label: 'Food & อย. 60×40' },
 ];
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -54,6 +53,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const [plans, setPlans] = useState<StudioPlan[]>(FALLBACK_PLANS);
   const [activePreviewId, setActivePreviewId] = useState<string>('retail-50x25');
+  const [renderMode, setRenderMode] = useState<'vector' | 'thermal1bit'>('vector');
+  const [previewDpi, setPreviewDpi] = useState<203 | 300>(203);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoError, setDemoError] = useState<string | null>(null);
 
@@ -61,24 +62,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     fetchStudioPlans().then(setPlans).catch(() => {});
   }, []);
 
-  const previewTemplate = useMemo(() => {
-    return (
+  const previewTemplate = useMemo(
+    () =>
       INDUSTRY_TEMPLATES.find((t) => t.id === activePreviewId) ??
-      INDUSTRY_TEMPLATES[0]
-    );
-  }, [activePreviewId]);
+      INDUSTRY_TEMPLATES[0],
+    [activePreviewId],
+  );
 
-  const previewSize = useMemo(() => {
-    const w = Math.max(1, previewTemplate.doc.width);
-    const h = Math.max(1, previewTemplate.doc.height);
-    const maxW = 360;
-    const maxH = 240;
-    const scale = Math.min(maxW / w, maxH / h);
-    return {
-      widthPx: Math.round(w * scale),
-      heightPx: Math.round(h * scale),
-    };
-  }, [previewTemplate]);
+  const previewSpecs = useMemo(() => {
+    const wMm = Math.max(1, previewTemplate.doc.width);
+    const hMm = Math.max(1, previewTemplate.doc.height);
+    const scale = Math.min(460 / wMm, 235 / hMm);
+    const widthPx = Math.round(wMm * scale);
+    const heightPx = Math.round(hMm * scale);
+    const widthDots = Math.round((wMm * previewDpi) / 25.4);
+    const heightDots = Math.round((hMm * previewDpi) / 25.4);
+    const dotPitchMm = (25.4 / previewDpi).toFixed(3);
+    const rawBytes = Math.ceil(widthDots / 8) * heightDots;
+    const estZ64Bytes = Math.max(240, Math.round(rawBytes * 0.045));
+    return { widthPx, heightPx, widthDots, heightDots, dotPitchMm, estZ64Bytes, wMm, hMm };
+  }, [previewTemplate, previewDpi]);
 
   const handleDemo = async () => {
     setDemoError(null);
@@ -94,82 +97,80 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   return (
     <div className="lp-root">
-      {/* Sticky Top Navbar */}
+      {/* Frosted Dark Glass Sticky Navbar */}
       <header className="lp-nav">
         <div className="lp-nav-inner">
-          <a href="#top" style={{ textDecoration: 'none' }}>
-            <BrandLogo />
+          <a href="#top" className="lp-dark-brand" style={{ textDecoration: 'none' }}>
+            <BrandLogo compact />
           </a>
 
           <nav className="lp-nav-links" aria-label="Landing Navigation">
-            <a href="#features">ความสามารถ</a>
-            <a href="#standards">มาตรฐานการพิมพ์</a>
+            <a href="#stage">Printhead Stage</a>
+            <a href="#architecture">สถาปัตยกรรม</a>
             <a href="#pricing">แพ็กเกจราคา</a>
-            <a href="#get-started">สำหรับองค์กร</a>
+            <a href="#enterprise">สำหรับองค์กร</a>
           </nav>
 
           <div className="lp-nav-cta">
             <button
               type="button"
-              className="lp-btn lp-btn-ghost"
+              className="lp-nav-login"
               onClick={() => onOpenAuth('login')}
             >
               เข้าสู่ระบบ
             </button>
             <button
               type="button"
-              className="lp-btn lp-btn-primary"
+              className="lp-pill lp-pill-primary"
               onClick={() => onOpenAuth('register', 'FREE')}
             >
-              สมัครใช้งานฟรี
+              เริ่มใช้งานฟรี
             </button>
           </div>
         </div>
       </header>
 
-      {/* Hero Section */}
       <main id="top">
-        <section className="lp-section lp-hero">
-          <div>
+        {/* Obsidian Precision Hero + Interactive Printhead Stage */}
+        <section className="lp-hero-band">
+          <div className="lp-hero-inner">
             <div className="lp-eyebrow">
-              <span className="lp-eyebrow-dot" />
-              <span>Universal Auto-ID &amp; Thermal Label Platform</span>
+              <span className="lp-live-dot" />
+              <span>Universal Auto-ID · 1-Bit Thermal Precision</span>
             </div>
-            <h1>
-              ออกแบบและพิมพ์ฉลากบาร์โค้ดระดับอุตสาหกรรม{' '}
-              <span>คมชัด 1-Bit</span> ทุกเครื่องพิมพ์
+
+            <h1 className="lp-hero-title">
+              ความแม่นยำระดับหัวพิมพ์<br />
+              <span className="lp-grad">ออกแบบฉลากให้คมชัดทุกจุด</span>
             </h1>
+
             <p className="lp-hero-sub">
-              <strong>activeLABEL Studio</strong> แพลตฟอร์มออกแบบฉลากขนาดมิลลิเมตรจริง
-              พร้อมตรวจสอบคุณภาพบาร์โค้ด 203 / 300 DPI จัดวาง 2–4 ดวงต่อแถว
-              พิมพ์รันเลขต่อเนื่อง และออกแบบด้วย AI — ทำงานได้ต่อเนื่องแม้ไม่มีอินเทอร์เน็ต
+              <strong>activeLABEL Studio</strong> แพลตฟอร์มออกแบบฉลากบาร์โค้ดขนาดมิลลิเมตรจริง
+              จำลองภาพ 1-Bit ตามหัวพิมพ์ 203 / 300 DPI ส่งออกขนาดเล็กที่สุดด้วย Z64
+              และสั่งพิมพ์ต่อเนื่องได้แม้ไม่มีอินเทอร์เน็ต
             </p>
 
             <div className="lp-hero-actions">
               <button
                 type="button"
-                className="lp-btn lp-btn-primary lp-btn-lg"
+                className="lp-pill lp-pill-primary lp-pill-lg"
                 onClick={() => onOpenAuth('register', 'FREE')}
               >
-                <span>เริ่มต้นใช้งานฟรี (10 ฉลาก)</span>
+                <span>เริ่มต้นใช้งานฟรี</span>
                 <ArrowRight size={17} />
               </button>
               <button
                 type="button"
-                className="lp-btn lp-btn-outline lp-btn-lg"
+                className="lp-pill lp-pill-dark lp-pill-lg"
                 onClick={onContinueLocal}
               >
                 ทดลองใช้งานทันที
               </button>
             </div>
 
-            <div className="lp-hero-meta">
-              <span className="lp-hero-meta-item">
-                <Check size={14} color="#6EB43F" /> ไม่ต้องใช้บัตรเครดิต
-              </span>
-              <span className="lp-hero-meta-item">
-                <Check size={14} color="#6EB43F" /> สมัครแล้วเริ่มออกแบบได้ทันที
-              </span>
+            <div className="lp-hero-submeta">
+              <span>✓ ฟรี 10 ฉลาก ไม่ต้องใช้บัตรเครดิต</span>
+              <span>✓ เชื่อมต่อ Google · Microsoft · LINE · Apple</span>
               <button
                 type="button"
                 className="lp-demo-link"
@@ -180,179 +181,301 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </button>
             </div>
             {demoError && (
-              <div style={{ color: '#b91c1c', fontSize: 12.5, marginTop: 8 }}>{demoError}</div>
+              <div style={{ color: '#fca5a5', fontSize: 12.5, marginTop: 10 }}>{demoError}</div>
             )}
           </div>
 
-          {/* Interactive Live Vector Preview Card */}
-          <div className="lp-preview-card" aria-label="Live Label Preview">
-            <div className="lp-preview-top">
-              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#334155' }}>
-                ตัวอย่างฉลากจริง (Vector mm)
-              </span>
-              <div className="lp-preview-tabs" role="tablist">
-                {PREVIEW_IDS.map((item) => (
+          {/* Interactive Printhead Precision Stage */}
+          <div id="stage" className="lp-stage-shell" aria-label="Interactive Printhead Precision Stage">
+            <div className="lp-stage-bar">
+              <div className="lp-stage-dots" aria-hidden="true">
+                <span className="lp-win-dot" />
+                <span className="lp-win-dot" />
+                <span className="lp-win-dot" />
+                <span
+                  style={{
+                    marginLeft: 8,
+                    fontFamily: 'ui-monospace, SF Mono, Menlo, monospace',
+                    fontSize: 11.5,
+                    color: 'rgba(148,163,184,0.85)',
+                  }}
+                >
+                  LIVE PRINTHEAD PREVIEW
+                </span>
+              </div>
+
+              <div className="lp-stage-controls">
+                <div className="lp-seg-group" role="tablist" aria-label="Template Selector">
+                  {PREVIEW_TEMPLATES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activePreviewId === t.id}
+                      className={`lp-seg-pill ${activePreviewId === t.id ? 'active' : ''}`}
+                      onClick={() => setActivePreviewId(t.id)}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="lp-seg-group" role="tablist" aria-label="Render Mode">
                   <button
-                    key={item.id}
                     type="button"
                     role="tab"
-                    aria-selected={activePreviewId === item.id}
-                    className={`lp-preview-tab ${activePreviewId === item.id ? 'active' : ''}`}
-                    onClick={() => setActivePreviewId(item.id)}
+                    aria-selected={renderMode === 'vector'}
+                    className={`lp-seg-pill ${renderMode === 'vector' ? 'active' : ''}`}
+                    onClick={() => setRenderMode('vector')}
                   >
-                    {item.label}
+                    Vector mm
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={renderMode === 'thermal1bit'}
+                    className={`lp-seg-pill ${renderMode === 'thermal1bit' ? 'active' : ''}`}
+                    onClick={() => setRenderMode('thermal1bit')}
+                  >
+                    1-Bit Thermal
+                  </button>
+                </div>
+
+                <div className="lp-seg-group" role="tablist" aria-label="Resolution DPI">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewDpi === 203}
+                    className={`lp-seg-pill ${previewDpi === 203 ? 'active' : ''}`}
+                    onClick={() => setPreviewDpi(203)}
+                  >
+                    203 DPI
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewDpi === 300}
+                    className={`lp-seg-pill ${previewDpi === 300 ? 'active' : ''}`}
+                    onClick={() => setPreviewDpi(300)}
+                  >
+                    300 DPI
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div className="lp-preview-stage">
-              <div className="lp-label-frame">
-                <LabelSvgRenderer
-                  doc={previewTemplate.doc}
-                  widthPx={previewSize.widthPx}
-                  heightPx={previewSize.heightPx}
-                />
+            <div className="lp-stage-canvas">
+              <div className="lp-ruler-wrap" style={{ width: previewSpecs.widthPx }}>
+                <div className="lp-ruler-top">
+                  <span>0 mm</span>
+                  <span>{(previewSpecs.wMm / 2).toFixed(0)} mm</span>
+                  <span>{previewSpecs.wMm} mm</span>
+                </div>
+                <div className={`lp-label-mount ${renderMode === 'thermal1bit' ? 'is-1bit' : ''}`}>
+                  <LabelSvgRenderer
+                    doc={previewTemplate.doc}
+                    widthPx={previewSpecs.widthPx}
+                    heightPx={previewSpecs.heightPx}
+                  />
+                </div>
               </div>
             </div>
 
-            <div className="lp-preview-badges">
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <span className="lp-chip green">
-                  <ShieldCheck size={13} /> {previewTemplate.doc.settings.dpi} DPI Crisp
+            <div className="lp-stage-telemetry">
+              <div className="lp-telem-group">
+                <span className="lp-telem-item">
+                  HEAD <strong>{previewDpi} DPI</strong>
                 </span>
-                <span className="lp-chip blue">1-Bit Lossless Z64</span>
+                <span className="lp-telem-item">
+                  PITCH <strong>{previewSpecs.dotPitchMm} mm/dot</strong>
+                </span>
+                <span className="lp-telem-item">
+                  RASTER <strong>{previewSpecs.widthDots} × {previewSpecs.heightDots} dots</strong>
+                </span>
+                <span className="lp-telem-item">
+                  Z64 EST. <strong>~{previewSpecs.estZ64Bytes.toLocaleString()} B</strong>
+                </span>
               </div>
-              <span className="lp-chip slate">
-                {previewTemplate.doc.width} × {previewTemplate.doc.height} mm
+              <span className="lp-pass-chip">
+                <ShieldCheck size={13} />
+                {renderMode === 'thermal1bit' ? '1-Bit Printhead Exact' : 'ISO/IEC Readable'}
               </span>
             </div>
           </div>
         </section>
 
-        {/* Hardware & Standards Strip */}
-        <section id="standards" className="lp-strip" aria-label="Hardware Standards">
-          <div className="lp-strip-inner">
-            <div className="lp-strip-item">
-              <Printer size={17} color="#008CD2" /> ZPL II · TSPL · EPL Native
+        {/* Tesla Engineering Metrics Strip */}
+        <section className="lp-metrics-band" aria-label="Technical Specifications">
+          <div className="lp-metrics-grid">
+            <div className="lp-metric">
+              <div className="lp-metric-val">0.085 mm</div>
+              <div className="lp-metric-lbl">ความละเอียดหัวพิมพ์ระดับจุด (300 DPI)</div>
             </div>
-            <div className="lp-strip-item">
-              <Barcode size={17} color="#008CD2" /> 203 / 300 / 600 DPI Exact
+            <div className="lp-metric">
+              <div className="lp-metric-val">1-Bit</div>
+              <div className="lp-metric-lbl">ZPL Z64 / TSPL Binary ไม่สูญเสียความคม</div>
             </div>
-            <div className="lp-strip-item">
-              <Ruler size={17} color="#6EB43F" /> Paper vs Label mm จริง
+            <div className="lp-metric">
+              <div className="lp-metric-val">2–4×</div>
+              <div className="lp-metric-lbl">จัดวางดวงฉลากต่อแถวอัตโนมัติ</div>
             </div>
-            <div className="lp-strip-item">
-              <Layers size={17} color="#6EB43F" /> จัดวาง 2–4 ดวงต่อแถว
-            </div>
-            <div className="lp-strip-item">
-              <ShieldCheck size={17} color="#008CD2" /> พิมพ์ต่อเนื่องไม่พึ่งคลาวด์
+            <div className="lp-metric">
+              <div className="lp-metric-val">100%</div>
+              <div className="lp-metric-lbl">พิมพ์งานต่อเนื่องได้แม้ไม่มีอินเทอร์เน็ต</div>
             </div>
           </div>
         </section>
 
-        {/* Core Capabilities */}
-        <section id="features" className="lp-section">
-          <div className="lp-sec-head">
-            <div className="lp-sec-kicker">Core Capabilities</div>
-            <h2>ครบทุกเครื่องมือสำหรับงานพิมพ์ฉลากจริงในโรงงานและร้านค้า</h2>
+        {/* Apple Porcelain Bento Grid */}
+        <section id="architecture" className="lp-bento-band">
+          <div className="lp-section-head">
+            <div className="lp-kicker">Precision Architecture</div>
+            <h2>เรียบง่ายภายนอก วิศวกรรมระดับอุตสาหกรรมภายใน</h2>
             <p>
-              ออกแบบครั้งเดียวได้ทั้งหน้าจอพรีวิวที่ตรงกับงานพิมพ์จริง
-              และการส่งออกข้อมูล 1-Bit ขนาดเล็กที่สุดไปยังเครื่องพิมพ์บาร์โค้ด
+              ออกแบบครั้งเดียว ได้ทั้งความเที่ยงตรงบนหน้าจอและการพิมพ์จริงที่เครื่องอ่านบาร์โค้ดสแกนติดทุกดวง
             </p>
           </div>
 
-          <div className="lp-feat-grid">
-            <article className="lp-feat-card">
-              <div className="lp-feat-ico">
+          <div className="lp-bento-grid">
+            {/* Large Obsidian Bento */}
+            <article className="lp-bento span-7 obsidian">
+              <div className="lp-bento-ico dark">
                 <Ruler size={21} />
               </div>
-              <h3>Canvas ขนาดมิลลิเมตร &amp; Multi-Across</h3>
+              <h3>Physical mm &amp; Multi-Across Roll Engine</h3>
               <p>
-                แยก Paper Size และ Label Size ชัดเจน กำหนดขอบ Left/Right/Top/Bottom
-                และ Gap ระหว่างดวง พร้อมคำนวณจำนวน 2, 3, 4 ดวงต่อแถวอัตโนมัติ
+                แยก Paper Size ออกจาก Label Size อย่างถูกต้อง กำหนดขอบซ้าย-ขวา-บน-ล่างและ Gap
+                ระหว่างดวง พร้อมคำนวณจำนวน 2, 3, 4 ดวงต่อแถวให้ตรงกับม้วนจริง
               </p>
+              <div className="lp-across-demo" aria-hidden="true">
+                {[1, 2, 3].map((n) => (
+                  <div key={n} className="lp-mini-tag">
+                    <span>SKU-1004{n}</span>
+                    <div className="lp-mini-bars" />
+                    <span style={{ color: '#64748b' }}>40 × 22 mm</span>
+                  </div>
+                ))}
+              </div>
             </article>
 
-            <article className="lp-feat-card">
-              <div className="lp-feat-ico green">
+            {/* Verifier Bento */}
+            <article className="lp-bento span-5 pure">
+              <div className="lp-bento-ico green">
                 <Barcode size={21} />
               </div>
-              <h3>วิเคราะห์คุณภาพบาร์โค้ด 1-Bit</h3>
+              <h3>1-Bit Barcode Verifier</h3>
               <p>
-                ตรวจค่า X-dimension, mil, dots/module, Quiet Zone
-                และจำลองการอ่านบาร์โค้ด/QR จากภาพ 1-Bit ก่อนสั่งพิมพ์จริง
+                คำนวณ X-dimension, mil และ integer dots/module พร้อมทดสอบถอดรหัสบาร์โค้ดและ QR
+                จากภาพ 1-Bit จริงก่อนส่งพิมพ์
               </p>
-            </article>
-
-            <article className="lp-feat-card">
-              <div className="lp-feat-ico">
-                <Cpu size={21} />
+              <div className="lp-spec-chips">
+                <div className="lp-spec-box">
+                  <small>X-DIM @ 203 DPI</small>
+                  <b>0.375 mm · 14.8 mil</b>
+                </div>
+                <div className="lp-spec-box">
+                  <small>MODULE SNAP</small>
+                  <b>3 dots/mod (Crisp)</b>
+                </div>
               </div>
-              <h3>Serialization &amp; Batch CSV/Excel</h3>
-              <p>
-                รันเลข Serial อัตโนมัติพร้อมบันทึกเลขล่าสุดไว้พิมพ์ต่อรอบหน้า
-                และรองรับพิมพ์จำนวนมากจากตาราง CSV/Excel ในแพ็กเกจ Pro
-              </p>
             </article>
 
-            <article className="lp-feat-card">
-              <div className="lp-feat-ico green">
+            <article className="lp-bento span-4 ice">
+              <div className="lp-bento-ico green">
                 <Sparkles size={21} />
               </div>
-              <h3>AI Label Designer</h3>
+              <h3>AI Image-to-Label</h3>
               <p>
-                สั่งสร้างหรือปรับฉลากด้วยข้อความ หรืออัปโหลดรูปตัวอย่างฉลาก
-                เพื่อให้ AI จัดวางองค์ประกอบ ฟอนต์ และบาร์โค้ดให้ทันที
+                ลากรูปตัวอย่างฉลากหรือพิมพ์คำสั่งภาษาไทย เพื่อให้ AI ถอด Layout ฟอนต์และบาร์โค้ดให้อัตโนมัติ
               </p>
             </article>
 
-            <article className="lp-feat-card">
-              <div className="lp-feat-ico">
+            <article className="lp-bento span-4 ice">
+              <div className="lp-bento-ico">
+                <Cpu size={21} />
+              </div>
+              <h3>Serialization &amp; Batch</h3>
+              <p>
+                รันเลขต่อเนื่องพร้อมจำค่าล่าสุดไว้พิมพ์ต่อรอบหน้า และรองรับ Batch CSV/Excel ในแพ็กเกจ Pro
+              </p>
+            </article>
+
+            <article className="lp-bento span-4 pure">
+              <div className="lp-bento-ico">
                 <Radio size={21} />
               </div>
               <h3>RAIN UHF RFID &amp; GS1</h3>
               <p>
-                รองรับโครงสร้าง SGTIN-96 / SSCC-96 พร้อมฐานข้อมูลกันเลข EPC ซ้ำ
-                และแยกการตรวจ Encode กับการตรวจงานพิมพ์ออกจากกัน
+                โครงสร้าง SGTIN-96 / SSCC-96 พร้อมฐานข้อมูลกันเลข EPC ซ้ำ แยกตรวจ Encode กับงานพิมพ์ชัดเจน
               </p>
             </article>
 
-            <article className="lp-feat-card">
-              <div className="lp-feat-ico green">
-                <Users size={21} />
+            {/* Full-width Team & ERP Banner Bento */}
+            <article id="enterprise" className="lp-bento span-12 sky">
+              <div style={{ maxWidth: 660 }}>
+                <div className="lp-bento-ico" style={{ marginBottom: 10 }}>
+                  <Users size={21} />
+                </div>
+                <h3>เริ่มใช้งานเดี่ยววันนี้ ขยายสู่ Team &amp; Autonomous ERP ได้ทันที</h3>
+                <p style={{ marginTop: 6 }}>
+                  ทุกบัญชีเชื่อมต่อฐานข้อมูลกลางรองรับ Company Template Library สำหรับองค์กรหลายสาขา
+                  การคุมแพ็กเกจ/โควตาโดยแอดมิน และการสั่งซื้อม้วนสติกเกอร์อัตโนมัติตามยอดพิมพ์จริง
+                </p>
               </div>
-              <h3>เริ่มแบบ 1:1 ขยายสู่ Team &amp; ERP ได้ทันที</h3>
-              <p>
-                วันนี้สมัครใช้งานแบบเดี่ยวได้ในคลิกเดียว พร้อมโครงสร้าง Company
-                Template Library และเชื่อมต่อระบบสั่งซื้อม้วนสติกเกอร์อัตโนมัติ
-              </p>
+              <button
+                type="button"
+                className="lp-pill lp-pill-primary lp-pill-lg"
+                onClick={() => onOpenAuth('register', 'TEAM')}
+              >
+                <Building2 size={16} />
+                <span>เริ่มต้นสำหรับองค์กร</span>
+              </button>
             </article>
           </div>
         </section>
 
-        {/* Live Dynamic Pricing Plans */}
-        <section id="pricing" className="lp-section" style={{ paddingTop: 18 }}>
-          <div className="lp-sec-head">
-            <div className="lp-sec-kicker">Packages &amp; Pricing</div>
-            <h2>เลือกแพ็กเกจที่เหมาะกับขนาดงานของคุณ</h2>
+        {/* Minimal 3-Step Workflow */}
+        <section className="lp-steps-band">
+          <div className="lp-steps-grid">
+            <div className="lp-step">
+              <span className="lp-step-num">01 · DESIGN</span>
+              <h3>ออกแบบขนาด mm จริง</h3>
+              <p>เลือกจากแม่แบบ 15+ อุตสาหกรรม หรือให้ AI ช่วยวางองค์ประกอบบน Canvas ขนาดจริง</p>
+            </div>
+            <div className="lp-step">
+              <span className="lp-step-num">02 · VERIFY</span>
+              <h3>ตรวจสอบคุณภาพ 1-Bit</h3>
+              <p>พรีวิวตามความละเอียดหัวพิมพ์ 203/300 DPI เพื่อความมั่นใจว่าสแกนติดตั้งแต่ดวงแรก</p>
+            </div>
+            <div className="lp-step">
+              <span className="lp-step-num">03 · PRINT &amp; SCALE</span>
+              <h3>พิมพ์เร็ว ไม่พึ่งคลาวด์</h3>
+              <p>ส่งพิมพ์แบบบีบอัด Z64/TSPL Binary พร้อมซิงก์เทมเพลตและขยายสู่ทีมในอนาคต</p>
+            </div>
+          </div>
+        </section>
+
+        {/* Luxury Live Dynamic Pricing */}
+        <section id="pricing" className="lp-pricing-band">
+          <div className="lp-section-head">
+            <div className="lp-kicker">Packages</div>
+            <h2>เลือกแพ็กเกจที่ตรงกับขนาดงานของคุณ</h2>
             <p>
-              ข้อมูลแพ็กเกจและโควตาซิงก์สดจากระบบบริหารจัดการกลางของ activeLABEL
-              เริ่มฟรีได้เลยและอัปเกรดได้ทุกเมื่อ
+              ราคาและโควตาซิงก์สดจากศูนย์กลางของ activeLABEL เริ่มต้นฟรีได้ทันทีโดยไม่ต้องใช้บัตรเครดิต
             </p>
           </div>
 
           <div className="lp-price-grid">
             {plans.map((p) => {
-              const isPro = p.code === 'PRO';
+              const isFlagship = p.code === 'PRO';
               return (
-                <div key={p.code} className={`lp-price-card ${isPro ? 'featured' : ''}`}>
+                <div key={p.code} className={`lp-price-card ${isFlagship ? 'flagship' : ''}`}>
                   <div className="lp-price-head">
                     <h3>{p.name}</h3>
-                    {isPro && <span className="lp-chip green">แนะนำ</span>}
+                    {isFlagship && <span className="lp-tag green">แนะนำ</span>}
                     {p.code === 'TEAM' && (
-                      <span className="lp-chip blue">
-                        <Building2 size={12} /> องค์กร
+                      <span className="lp-tag blue">
+                        <Layers size={12} /> องค์กร
                       </span>
                     )}
                   </div>
@@ -373,9 +496,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       return (
                         <li key={k} className={on ? '' : 'off'}>
                           {on ? (
-                            <Check size={15} color="#6EB43F" />
+                            <Check size={15} color={isFlagship ? '#84cc50' : '#6EB43F'} />
                           ) : (
-                            <X size={14} color="#cbd5e1" />
+                            <X size={14} color={isFlagship ? 'rgba(148,163,184,0.4)' : '#cbd5e1'} />
                           )}
                           <span>{FEATURE_LABELS[k]}</span>
                         </li>
@@ -384,10 +507,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </ul>
                   <button
                     type="button"
-                    className={`lp-btn ${
-                      isPro ? 'lp-btn-green' : p.code === 'FREE' ? 'lp-btn-primary' : 'lp-btn-outline'
+                    className={`lp-pill lp-pill-lg ${
+                      isFlagship
+                        ? 'lp-pill-green'
+                        : p.code === 'FREE'
+                          ? 'lp-pill-primary'
+                          : 'lp-pill-light'
                     }`}
-                    style={{ width: '100%', marginTop: 4 }}
+                    style={{ width: '100%', marginTop: 6 }}
                     onClick={() => onOpenAuth('register', p.code)}
                   >
                     {p.code === 'FREE' ? 'สมัครใช้งานฟรี' : `เริ่มต้นด้วย ${p.name}`}
@@ -398,39 +525,38 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
         </section>
 
-        {/* Bottom CTA Banner */}
-        <section id="get-started" className="lp-section" style={{ paddingTop: 12 }}>
-          <div className="lp-cta-banner">
-            <div>
-              <h2>พร้อมยกระดับงานพิมพ์ฉลากของบริษัทคุณหรือยัง?</h2>
-              <p>
-                สร้างบัญชีฟรีเพื่อเริ่มออกแบบและบันทึกฉลากของคุณได้ทันที
-                หรือเข้าสู่ระบบด้วยบัญชีบริษัท / บัญชี Demo เพื่อสำรวจทุกฟีเจอร์
-              </p>
-            </div>
-            <div className="lp-cta-btns">
-              <button
-                type="button"
-                className="lp-btn lp-btn-white lp-btn-lg"
-                onClick={() => onOpenAuth('register', 'FREE')}
-              >
-                สร้างบัญชีฟรี
-              </button>
-              <button
-                type="button"
-                className="lp-btn lp-btn-trans lp-btn-lg"
-                onClick={() => onOpenAuth('login')}
-              >
-                เข้าสู่ระบบ
-              </button>
-            </div>
+        {/* Obsidian Closing CTA */}
+        <section className="lp-closing-band">
+          <h2>ออกแบบและพิมพ์ฉลากยุคใหม่ เริ่มต้นได้วันนี้</h2>
+          <p>
+            สร้างบัญชีฟรีในไม่กี่วินาทีด้วย Google, Microsoft, LINE, Apple หรืออีเมลบริษัท
+            พร้อมใช้งานจริงทั้งบนเว็บและเครื่องพิมพ์บาร์โค้ดของคุณ
+          </p>
+          <div className="lp-hero-actions" style={{ marginTop: 32 }}>
+            <button
+              type="button"
+              className="lp-pill lp-pill-primary lp-pill-lg"
+              onClick={() => onOpenAuth('register', 'FREE')}
+            >
+              <span>สร้างบัญชีฟรี</span>
+              <ArrowRight size={17} />
+            </button>
+            <button
+              type="button"
+              className="lp-pill lp-pill-dark lp-pill-lg"
+              onClick={() => onOpenAuth('login')}
+            >
+              เข้าสู่ระบบ
+            </button>
           </div>
         </section>
       </main>
 
       <footer className="lp-footer">
         <div className="lp-footer-inner">
-          <BrandLogo />
+          <div className="lp-dark-brand">
+            <BrandLogo compact />
+          </div>
           <div>© {new Date().getFullYear()} activeLABEL Enterprise Co., Ltd. All rights reserved.</div>
         </div>
       </footer>
