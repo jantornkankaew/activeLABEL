@@ -1,0 +1,747 @@
+import crypto from 'node:crypto';
+
+const FEATURE_KEYS = [
+  'batchPrint',
+  'aiDesigner',
+  'rfidEncode',
+  'companyTemplates',
+  'multiAcross',
+  'serialization',
+];
+
+const SESSION_TTL_SEC = 30 * 24 * 3600;
+const GRACE_TTL_SEC = 14 * 24 * 3600;
+
+function nowSec() {
+  return Math.floor(Date.now() / 1000);
+}
+
+function httpError(message, status = 400, code = 'BAD_REQUEST', extra = {}) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  Object.assign(err, extra);
+  return err;
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password, stored) {
+  if (!stored || !stored.includes(':')) return false;
+  const [salt, keyHex] = stored.split(':');
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const expected = Buffer.from(keyHex, 'hex');
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function parseJsonSafe(raw, fallback) {
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    const val = JSON.parse(raw);
+    return val && typeof val === 'object' ? val : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function normalizeFeatures(input = {}) {
+  const out = {};
+  for (const k of FEATURE_KEYS) {
+    out[k] = Boolean(input[k]);
+  }
+  return out;
+}
+
+function formatPlan(row) {
+  if (!row) return null;
+  return {
+    code: row.code,
+    name: row.name,
+    priceThb: Number(row.price_thb || 0),
+    maxLabels: Number(row.max_labels),
+    maxUsers: Number(row.max_users || 1),
+    features: normalizeFeatures(parseJsonSafe(row.features_json, {})),
+    description: row.description || '',
+    active: Boolean(row.active),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+function formatUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    email: row.email,
+    fullName: row.full_name,
+    role: row.role,
+    status: row.status,
+    lastLoginAt: row.last_login_at ? Number(row.last_login_at) : null,
+    createdAt: Number(row.created_at || 0),
+  };
+}
+
+function formatOrg(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    customerId: row.customer_id || '',
+    planCode: row.plan_code,
+    maxLabelsOverride: row.max_labels_override === null || row.max_labels_override === undefined ? null : Number(row.max_labels_override),
+    featuresOverride: row.features_override_json ? parseJsonSafe(row.features_override_json, null) : null,
+    status: row.status,
+    upgradeRequestedPlan: row.upgrade_requested_plan || '',
+    upgradeNote: row.upgrade_note || '',
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+function formatLabel(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    orgId: row.org_id,
+    ownerUserId: row.owner_user_id,
+    visibility: row.visibility || 'personal',
+    title: row.title,
+    widthMm: Number(row.width_mm || 50),
+    heightMm: Number(row.height_mm || 30),
+    doc: parseJsonSafe(row.doc_json, {}),
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+export function createStudioAuthService(db, engine, { seed = false } = {}) {
+  const { sqlite, tx, plain, plainAll } = db;
+
+  function computeEntitlements(orgId) {
+    const org = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId));
+    if (!org) throw httpError('Organization not found', 404, 'ORG_NOT_FOUND');
+
+    const plan = plain(sqlite.prepare('SELECT * FROM studio_plans WHERE code = ?').get(org.plan_code));
+    if (!plan) throw httpError(`Plan not found: ${org.plan_code}`, 500, 'PLAN_NOT_FOUND');
+
+    const baseFeatures = normalizeFeatures(parseJsonSafe(plan.features_json, {}));
+    const overrideRaw = org.features_override_json ? parseJsonSafe(org.features_override_json, {}) : {};
+    const features = { ...baseFeatures };
+    for (const k of FEATURE_KEYS) {
+      if (typeof overrideRaw[k] === 'boolean') {
+        features[k] = overrideRaw[k];
+      }
+    }
+
+    const maxLabels =
+      org.max_labels_override !== null && org.max_labels_override !== undefined
+        ? Number(org.max_labels_override)
+        : Number(plan.max_labels);
+
+    const countRow = plain(sqlite.prepare('SELECT COUNT(*) AS cnt FROM studio_labels WHERE org_id = ?').get(orgId));
+    const usedLabels = Number(countRow?.cnt || 0);
+    const remainingLabels = maxLabels === -1 ? -1 : Math.max(0, maxLabels - usedLabels);
+    const ts = nowSec();
+
+    return {
+      planCode: plan.code,
+      planName: plan.name,
+      priceThb: Number(plan.price_thb || 0),
+      maxLabels,
+      usedLabels,
+      remainingLabels,
+      maxUsers: Number(plan.max_users || 1),
+      features,
+      status: org.status,
+      upgradeRequestedPlan: org.upgrade_requested_plan || '',
+      upgradeNote: org.upgrade_note || '',
+      syncedAt: ts,
+      graceUntil: ts + GRACE_TTL_SEC,
+    };
+  }
+
+  function createSession(userId, orgId) {
+    const token = crypto.randomBytes(32).toString('hex');
+    const ts = nowSec();
+    sqlite
+      .prepare('INSERT INTO studio_sessions (token, user_id, org_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(token, userId, orgId, ts + SESSION_TTL_SEC, ts);
+    return token;
+  }
+
+  function seedDemoAccount() {
+    const demoEmail = 'demo@siamfresh.co.th';
+    const existing = sqlite.prepare('SELECT id FROM studio_users WHERE email = ?').get(demoEmail);
+    if (existing) return;
+
+    // Ensure matching ERP customer exists
+    const preferredCustId = 'cust-siamfresh';
+    const foundCust = plain(sqlite.prepare('SELECT id FROM customers WHERE id = ?').get(preferredCustId));
+    let customerId = foundCust?.id || '';
+    if (!customerId) {
+      const firstCust = plain(sqlite.prepare('SELECT id FROM customers ORDER BY created_at ASC LIMIT 1').get());
+      if (firstCust && firstCust.id.toLowerCase().includes('siam')) {
+        customerId = firstCust.id;
+      } else {
+        const created = engine.upsertCustomer({
+          id: preferredCustId,
+          name: 'SiamFresh Foods Co., Ltd.',
+          email: demoEmail,
+          zone: 'BKK-Central',
+          creditLimit: 250000,
+          termsDays: 30,
+          tier: 'STANDARD',
+        });
+        customerId = created.customerId;
+      }
+    }
+
+    const ts = nowSec();
+    const orgId = 'ORG-DEMO-SIAMFRESH';
+    const userId = 'USR-DEMO-OWNER';
+    tx(() => {
+      sqlite
+        .prepare(
+          `INSERT OR IGNORE INTO studio_orgs (id, name, customer_id, plan_code, status, created_at, updated_at)
+           VALUES (?, ?, ?, 'FREE', 'ACTIVE', ?, ?)`,
+        )
+        .run(orgId, 'SiamFresh Foods Co., Ltd.', customerId, ts, ts);
+      sqlite
+        .prepare(
+          `INSERT OR IGNORE INTO studio_users (id, org_id, email, password_hash, full_name, role, status, created_at)
+           VALUES (?, ?, ?, ?, ?, 'owner', 'ACTIVE', ?)`,
+        )
+        .run(userId, orgId, demoEmail, hashPassword('demo1234'), 'Nattapong (Demo Owner)', ts);
+    });
+  }
+
+  if (seed) {
+    seedDemoAccount();
+  }
+
+  function register({ email, password, fullName, companyName }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+    const cleanName = String(fullName || '').trim();
+    const cleanCompany = String(companyName || '').trim() || cleanName;
+
+    if (!isValidEmail(cleanEmail)) {
+      throw httpError('Please enter a valid email address.', 400, 'INVALID_EMAIL');
+    }
+    if (cleanPassword.length < 6) {
+      throw httpError('Password must be at least 6 characters.', 400, 'WEAK_PASSWORD');
+    }
+    if (!cleanName) {
+      throw httpError('Please enter your full name.', 400, 'MISSING_NAME');
+    }
+
+    const dup = sqlite.prepare('SELECT id FROM studio_users WHERE email = ?').get(cleanEmail);
+    if (dup) {
+      throw httpError('An account with this email already exists.', 409, 'EMAIL_EXISTS');
+    }
+
+    const ts = nowSec();
+    const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const customerId = `CUST-ST-${suffix}`;
+    const orgId = `ORG-${suffix}`;
+    const userId = `USR-${suffix}`;
+
+    const token = tx(() => {
+      const createdCust = engine.upsertCustomer({
+        id: customerId,
+        name: cleanCompany,
+        email: cleanEmail,
+        zone: 'BKK-Central',
+        creditLimit: 50000,
+        termsDays: 30,
+        tier: 'STANDARD',
+      });
+      const resolvedCustomerId = createdCust?.customerId || customerId.toLowerCase();
+
+      sqlite
+        .prepare(
+          `INSERT INTO studio_orgs (id, name, customer_id, plan_code, status, created_at, updated_at)
+           VALUES (?, ?, ?, 'FREE', 'ACTIVE', ?, ?)`,
+        )
+        .run(orgId, cleanCompany, resolvedCustomerId, ts, ts);
+
+      sqlite
+        .prepare(
+          `INSERT INTO studio_users (id, org_id, email, password_hash, full_name, role, status, last_login_at, created_at)
+           VALUES (?, ?, ?, ?, ?, 'owner', 'ACTIVE', ?, ?)`,
+        )
+        .run(userId, orgId, cleanEmail, hashPassword(cleanPassword), cleanName, ts, ts);
+
+      return createSession(userId, orgId);
+    });
+
+    const org = formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId)));
+    const user = formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userId)));
+    const entitlements = computeEntitlements(orgId);
+
+    return { ok: true, token, user, org, entitlements };
+  }
+
+  function login({ email, password }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPassword = String(password || '');
+
+    const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE email = ?').get(cleanEmail));
+    if (!userRow || !verifyPassword(cleanPassword, userRow.password_hash)) {
+      throw httpError('Invalid email or password.', 401, 'INVALID_CREDENTIALS');
+    }
+    if (userRow.status !== 'ACTIVE') {
+      throw httpError('This user account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+    }
+    const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(userRow.org_id));
+    if (!orgRow || orgRow.status !== 'ACTIVE') {
+      throw httpError('This organization account is suspended.', 403, 'ORG_SUSPENDED');
+    }
+
+    const ts = nowSec();
+    sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userRow.id);
+    const token = createSession(userRow.id, userRow.org_id);
+    const refreshedUser = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userRow.id));
+
+    return {
+      ok: true,
+      token,
+      user: formatUser(refreshedUser),
+      org: formatOrg(orgRow),
+      entitlements: computeEntitlements(orgRow.id),
+    };
+  }
+
+  function authenticate(authHeader) {
+    if (!authHeader || typeof authHeader !== 'string') return null;
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match) return null;
+    const token = match[1].trim();
+    if (!token) return null;
+
+    const sess = plain(sqlite.prepare('SELECT * FROM studio_sessions WHERE token = ?').get(token));
+    if (!sess) return null;
+    if (Number(sess.expires_at) < nowSec()) {
+      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(token);
+      return null;
+    }
+
+    const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(sess.user_id));
+    const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(sess.org_id));
+    if (!userRow || !orgRow || userRow.status !== 'ACTIVE' || orgRow.status !== 'ACTIVE') {
+      return null;
+    }
+
+    return {
+      token,
+      user: formatUser(userRow),
+      org: formatOrg(orgRow),
+      entitlements: computeEntitlements(orgRow.id),
+    };
+  }
+
+  function logout(token) {
+    if (token) {
+      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(token);
+    }
+    return { ok: true };
+  }
+
+  function listPlans({ includeInactive = false } = {}) {
+    const rows = includeInactive
+      ? sqlite.prepare('SELECT * FROM studio_plans ORDER BY price_thb ASC, code ASC').all()
+      : sqlite.prepare('SELECT * FROM studio_plans WHERE active = 1 ORDER BY price_thb ASC, code ASC').all();
+    return plainAll(rows).map(formatPlan);
+  }
+
+  function listLabels(auth) {
+    const rows = sqlite
+      .prepare(
+        `SELECT * FROM studio_labels
+         WHERE org_id = ? AND (owner_user_id = ? OR visibility = 'company')
+         ORDER BY updated_at DESC`,
+      )
+      .all(auth.org.id, auth.user.id);
+    return plainAll(rows).map(formatLabel);
+  }
+
+  function upsertLabel(auth, { id, title, doc, visibility = 'personal' }) {
+    const entitlements = computeEntitlements(auth.org.id);
+    const vis = visibility === 'company' ? 'company' : 'personal';
+    if (vis === 'company' && !entitlements.features.companyTemplates) {
+      throw httpError(
+        'Company Template Library requires a Team / Enterprise package.',
+        403,
+        'FEATURE_LOCKED',
+        { entitlements, feature: 'companyTemplates' },
+      );
+    }
+
+    const labelId = String(id || '').trim() || `lbl-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const docObj = doc && typeof doc === 'object' ? doc : {};
+    const cleanTitle = String(title || docObj.title || 'Untitled Label').trim().slice(0, 160);
+    const widthMm = Number(docObj.width || 50);
+    const heightMm = Number(docObj.height || 30);
+    const ts = nowSec();
+
+    const existing = plain(
+      sqlite.prepare('SELECT * FROM studio_labels WHERE id = ?').get(labelId),
+    );
+
+    if (existing) {
+      if (existing.org_id !== auth.org.id) {
+        throw httpError('Label ID belongs to another organization.', 403, 'FORBIDDEN');
+      }
+      if (existing.owner_user_id !== auth.user.id && auth.user.role !== 'owner' && auth.user.role !== 'admin') {
+        throw httpError('You do not have permission to overwrite this label.', 403, 'FORBIDDEN');
+      }
+      sqlite
+        .prepare(
+          `UPDATE studio_labels
+           SET visibility = ?, title = ?, width_mm = ?, height_mm = ?, doc_json = ?, updated_at = ?
+           WHERE id = ? AND org_id = ?`,
+        )
+        .run(vis, cleanTitle, widthMm, heightMm, JSON.stringify({ ...docObj, id: labelId, title: cleanTitle }), ts, labelId, auth.org.id);
+    } else {
+      if (entitlements.maxLabels !== -1 && entitlements.usedLabels >= entitlements.maxLabels) {
+        throw httpError(
+          `Label quota reached (${entitlements.usedLabels}/${entitlements.maxLabels}) on the ${entitlements.planName} plan. Delete an existing label or upgrade your package.`,
+          403,
+          'QUOTA_EXCEEDED',
+          { entitlements },
+        );
+      }
+      sqlite
+        .prepare(
+          `INSERT INTO studio_labels (id, org_id, owner_user_id, visibility, title, width_mm, height_mm, doc_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          labelId,
+          auth.org.id,
+          auth.user.id,
+          vis,
+          cleanTitle,
+          widthMm,
+          heightMm,
+          JSON.stringify({ ...docObj, id: labelId, title: cleanTitle }),
+          ts,
+          ts,
+        );
+    }
+
+    const saved = formatLabel(plain(sqlite.prepare('SELECT * FROM studio_labels WHERE id = ?').get(labelId)));
+    const nextEntitlements = computeEntitlements(auth.org.id);
+    return { ok: true, label: saved, entitlements: nextEntitlements };
+  }
+
+  function deleteLabel(auth, labelId) {
+    const existing = plain(sqlite.prepare('SELECT * FROM studio_labels WHERE id = ? AND org_id = ?').get(labelId, auth.org.id));
+    if (!existing) {
+      return { ok: true, deleted: false, entitlements: computeEntitlements(auth.org.id) };
+    }
+    if (existing.owner_user_id !== auth.user.id && auth.user.role !== 'owner' && auth.user.role !== 'admin') {
+      throw httpError('Only the label owner or an admin can delete this label.', 403, 'FORBIDDEN');
+    }
+    sqlite.prepare('DELETE FROM studio_labels WHERE id = ? AND org_id = ?').run(labelId, auth.org.id);
+    return { ok: true, deleted: true, entitlements: computeEntitlements(auth.org.id) };
+  }
+
+  function requestUpgrade(auth, { targetPlan = 'PRO', note = '' }) {
+    const cleanPlan = String(targetPlan || 'PRO').trim().toUpperCase();
+    const planExists = sqlite.prepare('SELECT code FROM studio_plans WHERE code = ?').get(cleanPlan);
+    if (!planExists) {
+      throw httpError(`Unknown plan: ${cleanPlan}`, 400, 'INVALID_PLAN');
+    }
+    const ts = nowSec();
+    sqlite
+      .prepare('UPDATE studio_orgs SET upgrade_requested_plan = ?, upgrade_note = ?, updated_at = ? WHERE id = ?')
+      .run(cleanPlan, String(note || '').slice(0, 500), ts, auth.org.id);
+
+    return { ok: true, entitlements: computeEntitlements(auth.org.id) };
+  }
+
+  /* ============ ADMIN (ERP CONTROL TOWER) ============ */
+  function getAdminOverview() {
+    const plans = listPlans({ includeInactive: true });
+    const orgRows = plainAll(sqlite.prepare('SELECT * FROM studio_orgs ORDER BY created_at DESC').all());
+    const userRows = plainAll(sqlite.prepare('SELECT * FROM studio_users ORDER BY created_at DESC').all());
+    const users = userRows.map(formatUser);
+
+    const orgs = orgRows.map((o) => {
+      const ent = computeEntitlements(o.id);
+      const orgUsers = users.filter((u) => u.orgId === o.id);
+      const owner = orgUsers.find((u) => u.role === 'owner') || orgUsers[0] || null;
+      return {
+        ...formatOrg(o),
+        planName: ent.planName,
+        priceThb: ent.priceThb,
+        maxLabels: ent.maxLabels,
+        usedLabels: ent.usedLabels,
+        remainingLabels: ent.remainingLabels,
+        maxUsers: ent.maxUsers,
+        effectiveFeatures: ent.features,
+        userCount: orgUsers.length,
+        ownerEmail: owner?.email || '-',
+        ownerName: owner?.fullName || '-',
+      };
+    });
+
+    const pendingUpgradeCount = orgs.filter((o) => Boolean(o.upgradeRequestedPlan)).length;
+    return { ok: true, plans, orgs, users, pendingUpgradeCount };
+  }
+
+  function upsertPlan({ code, name, priceThb = 0, maxLabels = 10, maxUsers = 1, features = {}, description = '', active = true }) {
+    const cleanCode = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!cleanCode) throw httpError('Plan code is required.', 400, 'INVALID_CODE');
+    const cleanName = String(name || cleanCode).trim();
+    const cleanPrice = Math.max(0, Number(priceThb) || 0);
+    const parsedMaxLabels = Number(maxLabels);
+    const cleanMaxLabels = Number.isFinite(parsedMaxLabels) ? (parsedMaxLabels < 0 ? -1 : Math.round(parsedMaxLabels)) : 10;
+    const cleanMaxUsers = Math.max(1, Math.round(Number(maxUsers) || 1));
+    const cleanFeatures = normalizeFeatures(features);
+    const ts = nowSec();
+
+    sqlite
+      .prepare(
+        `INSERT INTO studio_plans (code, name, price_thb, max_labels, max_users, features_json, description, active, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(code) DO UPDATE SET
+           name = excluded.name,
+           price_thb = excluded.price_thb,
+           max_labels = excluded.max_labels,
+           max_users = excluded.max_users,
+           features_json = excluded.features_json,
+           description = excluded.description,
+           active = excluded.active,
+           updated_at = excluded.updated_at`,
+      )
+      .run(cleanCode, cleanName, cleanPrice, cleanMaxLabels, cleanMaxUsers, JSON.stringify(cleanFeatures), String(description || ''), active ? 1 : 0, ts);
+
+    return formatPlan(plain(sqlite.prepare('SELECT * FROM studio_plans WHERE code = ?').get(cleanCode)));
+  }
+
+  function updateOrgSubscription(orgId, { planCode, maxLabelsOverride, featuresOverride, status, clearUpgradeRequest = false }) {
+    const existing = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId));
+    if (!existing) throw httpError('Organization not found', 404, 'ORG_NOT_FOUND');
+
+    const nextPlanCode = planCode ? String(planCode).trim().toUpperCase() : existing.plan_code;
+    const planExists = sqlite.prepare('SELECT code FROM studio_plans WHERE code = ?').get(nextPlanCode);
+    if (!planExists) throw httpError(`Unknown plan code: ${nextPlanCode}`, 400, 'INVALID_PLAN');
+
+    let nextMaxOverride = existing.max_labels_override;
+    if (maxLabelsOverride !== undefined) {
+      if (maxLabelsOverride === null || maxLabelsOverride === '') {
+        nextMaxOverride = null;
+      } else {
+        const n = Number(maxLabelsOverride);
+        nextMaxOverride = Number.isFinite(n) ? (n < 0 ? -1 : Math.round(n)) : null;
+      }
+    }
+
+    let nextFeatOverrideJson = existing.features_override_json || '';
+    if (featuresOverride !== undefined) {
+      if (!featuresOverride || typeof featuresOverride !== 'object' || Object.keys(featuresOverride).length === 0) {
+        nextFeatOverrideJson = '';
+      } else {
+        const clean = {};
+        for (const k of FEATURE_KEYS) {
+          if (typeof featuresOverride[k] === 'boolean') clean[k] = featuresOverride[k];
+        }
+        nextFeatOverrideJson = Object.keys(clean).length ? JSON.stringify(clean) : '';
+      }
+    }
+
+    const nextStatus = status === 'SUSPENDED' ? 'SUSPENDED' : status === 'ACTIVE' ? 'ACTIVE' : existing.status;
+    const nextReqPlan = clearUpgradeRequest ? '' : existing.upgrade_requested_plan;
+    const nextReqNote = clearUpgradeRequest ? '' : existing.upgrade_note;
+    const ts = nowSec();
+
+    sqlite
+      .prepare(
+        `UPDATE studio_orgs
+         SET plan_code = ?, max_labels_override = ?, features_override_json = ?, status = ?, upgrade_requested_plan = ?, upgrade_note = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(nextPlanCode, nextMaxOverride, nextFeatOverrideJson, nextStatus, nextReqPlan, nextReqNote, ts, orgId);
+
+    const updated = formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId)));
+    return { ok: true, org: updated, entitlements: computeEntitlements(orgId) };
+  }
+
+  function updateUserStatus(userId, { status, role }) {
+    const existing = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userId));
+    if (!existing) throw httpError('User not found', 404, 'USER_NOT_FOUND');
+    const nextStatus = status === 'SUSPENDED' ? 'SUSPENDED' : status === 'ACTIVE' ? 'ACTIVE' : existing.status;
+    const nextRole = ['owner', 'admin', 'member'].includes(role) ? role : existing.role;
+    sqlite.prepare('UPDATE studio_users SET status = ?, role = ? WHERE id = ?').run(nextStatus, nextRole, userId);
+    return { ok: true, user: formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userId))) };
+  }
+
+  /* ============ OAUTH / SOCIAL SIGN-IN (Google, Microsoft, LINE, Apple) ============ */
+  const OAUTH_PROVIDERS = [
+    { id: 'google', name: 'Google', envKey: 'GOOGLE_CLIENT_ID' },
+    { id: 'microsoft', name: 'Microsoft', envKey: 'MICROSOFT_CLIENT_ID' },
+    { id: 'line', name: 'LINE', envKey: 'LINE_CHANNEL_ID' },
+    { id: 'apple', name: 'Apple', envKey: 'APPLE_CLIENT_ID' },
+  ];
+
+  function getOAuthProviders() {
+    return OAUTH_PROVIDERS.map((p) => {
+      const configured = Boolean(process.env[p.envKey] && String(process.env[p.envKey]).trim());
+      return {
+        id: p.id,
+        name: p.name,
+        configured,
+        mode: configured ? 'oauth2' : 'local_dev',
+      };
+    });
+  }
+
+  function oauthLoginOrRegister({ provider, email, fullName, companyName, providerSubject, avatarUrl = '' }) {
+    const cleanProvider = String(provider || '').trim().toLowerCase();
+    if (!OAUTH_PROVIDERS.some((p) => p.id === cleanProvider)) {
+      throw httpError(`Unsupported OAuth provider: ${cleanProvider}`, 400, 'INVALID_PROVIDER');
+    }
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!isValidEmail(cleanEmail)) {
+      throw httpError('Please enter a valid email address for social sign-in.', 400, 'INVALID_EMAIL');
+    }
+    const cleanName = String(fullName || '').trim() || cleanEmail.split('@')[0];
+    const cleanCompany = String(companyName || '').trim() || cleanName;
+    const subject = String(providerSubject || `${cleanProvider}:${cleanEmail}`).trim();
+    const ts = nowSec();
+
+    let isNewAccount = false;
+    let userId = '';
+    let orgId = '';
+    let token = '';
+
+    tx(() => {
+      const existingIdent = plain(
+        sqlite
+          .prepare('SELECT * FROM studio_oauth_identities WHERE provider = ? AND provider_subject = ?')
+          .get(cleanProvider, subject),
+      );
+
+      if (existingIdent) {
+        const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(existingIdent.user_id));
+        if (!userRow || userRow.status !== 'ACTIVE') {
+          throw httpError('This user account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+        }
+        const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(userRow.org_id));
+        if (!orgRow || orgRow.status !== 'ACTIVE') {
+          throw httpError('This organization account is suspended.', 403, 'ORG_SUSPENDED');
+        }
+        userId = userRow.id;
+        orgId = orgRow.id;
+        sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userId);
+        token = createSession(userId, orgId);
+        return;
+      }
+
+      const existingUserByEmail = plain(
+        sqlite.prepare('SELECT * FROM studio_users WHERE email = ?').get(cleanEmail),
+      );
+
+      if (existingUserByEmail) {
+        if (existingUserByEmail.status !== 'ACTIVE') {
+          throw httpError('This user account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+        }
+        const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(existingUserByEmail.org_id));
+        if (!orgRow || orgRow.status !== 'ACTIVE') {
+          throw httpError('This organization account is suspended.', 403, 'ORG_SUSPENDED');
+        }
+        userId = existingUserByEmail.id;
+        orgId = orgRow.id;
+        sqlite
+          .prepare(
+            `INSERT OR IGNORE INTO studio_oauth_identities (id, provider, provider_subject, user_id, email, display_name, avatar_url, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(`OA-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, cleanProvider, subject, userId, cleanEmail, cleanName, String(avatarUrl || ''), ts);
+        sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userId);
+        token = createSession(userId, orgId);
+        return;
+      }
+
+      // Create brand new 1:1 Organization + Owner User + linked ERP customer on FREE plan
+      isNewAccount = true;
+      const suffix = crypto.randomBytes(4).toString('hex').toUpperCase();
+      const customerId = `CUST-ST-${suffix}`;
+      orgId = `ORG-${suffix}`;
+      userId = `USR-${suffix}`;
+
+      const createdCust = engine.upsertCustomer({
+        id: customerId,
+        name: cleanCompany,
+        email: cleanEmail,
+        zone: 'BKK-Central',
+        creditLimit: 50000,
+        termsDays: 30,
+        tier: 'STANDARD',
+      });
+      const resolvedCustomerId = createdCust?.customerId || customerId.toLowerCase();
+
+      sqlite
+        .prepare(
+          `INSERT INTO studio_orgs (id, name, customer_id, plan_code, status, created_at, updated_at)
+           VALUES (?, ?, ?, 'FREE', 'ACTIVE', ?, ?)`,
+        )
+        .run(orgId, cleanCompany, resolvedCustomerId, ts, ts);
+
+      // Random unguessable password hash since this account signs in via OAuth
+      const randomSecret = crypto.randomBytes(24).toString('hex');
+      sqlite
+        .prepare(
+          `INSERT INTO studio_users (id, org_id, email, password_hash, full_name, role, status, last_login_at, created_at)
+           VALUES (?, ?, ?, ?, ?, 'owner', 'ACTIVE', ?, ?)`,
+        )
+        .run(userId, orgId, cleanEmail, hashPassword(randomSecret), cleanName, ts, ts);
+
+      sqlite
+        .prepare(
+          `INSERT INTO studio_oauth_identities (id, provider, provider_subject, user_id, email, display_name, avatar_url, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(`OA-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, cleanProvider, subject, userId, cleanEmail, cleanName, String(avatarUrl || ''), ts);
+
+      token = createSession(userId, orgId);
+    });
+
+    const user = formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userId)));
+    const org = formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId)));
+    const entitlements = computeEntitlements(orgId);
+    return { ok: true, token, user, org, entitlements, provider: cleanProvider, isNewAccount };
+  }
+
+  return {
+    register,
+    login,
+    authenticate,
+    logout,
+    listPlans,
+    listLabels,
+    upsertLabel,
+    deleteLabel,
+    requestUpgrade,
+    computeEntitlements,
+    getAdminOverview,
+    upsertPlan,
+    updateOrgSubscription,
+    updateUserStatus,
+    getOAuthProviders,
+    oauthLoginOrRegister,
+    FEATURE_KEYS,
+  };
+}

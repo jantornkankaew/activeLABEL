@@ -1,0 +1,11 @@
+[package]
+name = "compatibility-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+printer-abstraction = { path = "../printer-abstraction" }
+serde = { workspace = true }
+shared-models = { path = "../shared-models" }

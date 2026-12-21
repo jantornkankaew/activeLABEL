@@ -1,0 +1,12 @@
+[package]
+name = "usage-analytics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+local-database = { path = "../local-database" }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

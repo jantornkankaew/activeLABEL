@@ -1,0 +1,12 @@
+[package]
+name = "printer-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+printer-abstraction = { path = "../printer-abstraction" }
+raster-engine = { path = "../raster-engine" }
+shared-models = { path = "../shared-models" }
+thiserror = { workspace = true }

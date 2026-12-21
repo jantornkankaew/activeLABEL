@@ -1,0 +1,748 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openErpDatabase } from './db.mjs';
+import { createErpEngine } from './erp-engine.mjs';
+import { createStudioAuthService } from './studio-auth.mjs';
+import { renderDocumentHtml } from './documents.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const STUDIO_DIST_DIR = path.resolve(__dirname, '../web/dist');
+const DATA_DIR = path.join(__dirname, 'data');
+const DB_PATH = process.env.ERP_DB_PATH || path.join(DATA_DIR, 'erp_v2.sqlite');
+const PORT = Number(process.env.PORT || 4180);
+const SERVE_STUDIO = process.env.SERVE_STUDIO === '1';
+const HOST =
+  process.env.HOST ||
+  (process.env.RAILWAY_ENVIRONMENT || SERVE_STUDIO ? '0.0.0.0' : '127.0.0.1');
+
+const db = openErpDatabase(DB_PATH);
+const engine = createErpEngine(db, { seed: true });
+const studioAuth = createStudioAuthService(db, engine, { seed: true });
+
+// Background autonomous daemon
+const DAEMON_MS = 15_000;
+const daemon = setInterval(() => {
+  try {
+    const cfg = engine.getAutomationConfig();
+    if (cfg.enabled && cfg.mode !== 'manual') {
+      engine.runAutonomousCycle('scheduler');
+    }
+  } catch (err) {
+    console.error('[ERP-v2 scheduler error]', err.message);
+  }
+}, DAEMON_MS);
+daemon.unref();
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    ...CORS_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-cache',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function sendHtml(res, status, html) {
+  res.writeHead(status, {
+    ...CORS_HEADERS,
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-cache',
+  });
+  res.end(html);
+}
+
+function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', extraHeaders = {}) {
+  res.writeHead(status, {
+    ...CORS_HEADERS,
+    'Content-Type': contentType,
+    'Cache-Control': 'no-cache',
+    ...extraHeaders,
+  });
+  res.end(text);
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 2 * 1024 * 1024) {
+        req.destroy();
+        reject(new Error('Payload too large'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!chunks.length) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function csvCell(v) {
+  const s = String(v ?? '');
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.webp': 'image/webp',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+};
+
+function sendFileFromDir(res, baseDir, relPath, fallbackFile = null) {
+  const full = path.resolve(baseDir, `.${relPath}`);
+  if (!full.startsWith(baseDir)) {
+    sendText(res, 403, 'Forbidden');
+    return;
+  }
+  fs.readFile(full, (err, buf) => {
+    if (err) {
+      if (fallbackFile) {
+        fs.readFile(path.join(baseDir, fallbackFile), (err2, buf2) => {
+          if (err2) sendText(res, 404, 'Not found');
+          else sendText(res, 200, buf2, 'text/html; charset=utf-8');
+        });
+        return;
+      }
+      sendText(res, 404, 'Not found');
+      return;
+    }
+    const ext = path.extname(full).toLowerCase();
+    res.writeHead(200, {
+      ...CORS_HEADERS,
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    });
+    res.end(buf);
+  });
+}
+
+function serveStatic(res, urlPath) {
+  const clean = urlPath === '/' ? '/index.html' : urlPath;
+
+  if (SERVE_STUDIO && fs.existsSync(STUDIO_DIST_DIR)) {
+    // ERP Control Tower mounted at /erp (with root asset aliases used by central-server/public/index.html)
+    if (urlPath === '/erp' || urlPath === '/erp/') {
+      sendFileFromDir(res, PUBLIC_DIR, '/index.html');
+      return;
+    }
+    if (
+      urlPath === '/erp.css' ||
+      urlPath === '/app.js' ||
+      urlPath === '/erp/erp.css' ||
+      urlPath === '/erp/app.js'
+    ) {
+      sendFileFromDir(res, PUBLIC_DIR, `/${path.basename(urlPath)}`);
+      return;
+    }
+    // activeLABEL Studio SPA mounted at /
+    const hasExt = Boolean(path.extname(clean));
+    sendFileFromDir(res, STUDIO_DIST_DIR, clean, hasExt ? null : 'index.html');
+    return;
+  }
+
+  sendFileFromDir(res, PUBLIC_DIR, clean, urlPath === '/' || !path.extname(clean) ? 'index.html' : null);
+}
+
+const server = http.createServer(async (req, res) => {
+  const method = req.method || 'GET';
+  if (method === 'OPTIONS') {
+    res.writeHead(204, CORS_HEADERS);
+    res.end();
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(req.url || '/', `http://${req.headers.host || `${HOST}:${PORT}`}`);
+  } catch {
+    sendJson(res, 400, { ok: false, error: 'Bad URL' });
+    return;
+  }
+
+  const pathname = decodeURIComponent(parsed.pathname);
+  const query = parsed.searchParams;
+
+  try {
+    /* ============ HEALTH ============ */
+    if (method === 'GET' && pathname === '/api/health') {
+      const cfg = engine.getAutomationConfig();
+      const tb = engine.getTrialBalance();
+      sendJson(res, 200, {
+        ok: true,
+        service: 'activeLABEL Autonomous Label ERP v2',
+        engine: 'node:sqlite ACID',
+        dbPath: path.basename(DB_PATH),
+        mode: cfg.mode,
+        glBalanced: tb.isBalanced,
+        time: new Date().toISOString(),
+      });
+      return;
+    }
+
+    /* ============ BACKWARD-COMPATIBLE TELEMETRY & ANALYTICS ============ */
+    if (method === 'POST' && pathname === '/api/print-events') {
+      const body = await readJsonBody(req);
+      const events = Array.isArray(body) ? body : (Array.isArray(body.events) ? body.events : [body]);
+      const result = engine.ingestPrintEvents(events);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/stats') {
+      const stats = engine.getPrintStats(query.get('customerId') || 'all');
+      sendJson(res, 200, stats);
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/events') {
+      const stats = engine.getPrintStats(query.get('customerId') || 'all');
+      sendJson(res, 200, { events: stats.events });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/customers') {
+      const snap = engine.getBootstrapSnapshot('all');
+      sendJson(res, 200, { customers: snap.customers });
+      return;
+    }
+
+    /* ============ BACKWARD-COMPATIBLE /api/rfq (activeLABEL Studio) ============ */
+    if (method === 'GET' && pathname === '/api/rfq/export.csv') {
+      const data = engine.queryOrders({
+        customerId: query.get('customerId') || 'all',
+        status: query.get('status') || 'all',
+        q: query.get('q') || '',
+        pageSize: 200,
+      });
+      const header = ['RFQ', 'QT', 'PO', 'SPO', 'INV', 'BN', 'DO', 'GRN', 'Customer', 'SKU', 'Item', 'Qty', 'Unit', 'Status', 'Subtotal', 'VAT', 'GrandTotal'];
+      const rows = data.rfqs.map((o) => [
+        o.id, o.qtNo || '', o.poNo || '', o.spoNo || '', o.invNo || '', o.bnNo || '', o.doNo || '', o.grnNo || '',
+        o.customerName, o.sku, o.itemName, o.qty, o.unit, o.status, o.subtotal, o.vatAmount, o.grandTotal,
+      ].map(csvCell).join(','));
+      sendText(res, 200, [header.join(','), ...rows].join('\n'), 'text/csv; charset=utf-8', {
+        'Content-Disposition': 'attachment; filename="activelabel-erp-orders.csv"',
+      });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/rfq') {
+      const data = engine.queryOrders({
+        customerId: query.get('customerId') || 'all',
+        status: query.get('status') || 'all',
+        q: query.get('q') || '',
+        sort: query.get('sort') || 'newest',
+        page: query.get('page') || 1,
+        pageSize: query.get('pageSize') || 50,
+      });
+      sendJson(res, 200, data);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/rfq') {
+      const body = await readJsonBody(req);
+      const lines = Array.isArray(body.lines) && body.lines.length
+        ? body.lines
+        : [{ sku: body.sku || 'LBL-50x25-DT', itemName: body.itemName, qty: body.qty || 10, unit: body.unit, unitPrice: body.unitPrice }];
+      const order = engine.createSalesOrder({
+        customerId: body.customerId || 'siam-apparel',
+        customerName: body.customerName,
+        lines,
+        source: body.source || 'studio_app',
+        note: body.note || '',
+        autoAdvance: body.autoAdvance !== false,
+      });
+      sendJson(res, 201, { ok: true, rfq: order });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/rfq/bulk') {
+      const body = await readJsonBody(req);
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      const action = body.action;
+      let updated = 0;
+      for (const id of ids) {
+        try {
+          if (action === 'quote') engine.issueQuotation(id);
+          else if (action === 'accept') engine.confirmCustomerPo(id);
+          else if (action === 'invoice') engine.issueTaxInvoice(id);
+          else if (action === 'ship') engine.dispatchDeliveryOrder(id);
+          else if (action === 'receive') engine.confirmCustomerGrn(id);
+          else if (action === 'cancel') engine.cancelSalesOrder(id, { reason: 'Bulk cancelled by operator' });
+          updated += 1;
+        } catch {
+          // continue others
+        }
+      }
+      sendJson(res, 200, { ok: true, updated });
+      return;
+    }
+
+    const rfqDocMatch = pathname.match(/^\/api\/rfq\/([^/]+)\/doc\/([^/]+)$/);
+    if (method === 'GET' && rfqDocMatch) {
+      const [, id, docType] = rfqDocMatch;
+      const snap = engine.getBootstrapSnapshot('all');
+      const ord = snap.orderData.rfqs.find((o) => o.id === id);
+      const docNo = docType === 'qt' ? (ord?.qtNo || id)
+        : docType === 'po' ? (ord?.poNo || id)
+          : docType === 'inv' ? (ord?.invNo || id)
+            : docType === 'do' ? (ord?.doNo || id)
+              : docType === 'grn' ? (ord?.grnNo || id)
+                : docType === 'spo' ? (ord?.spoNo || id)
+                  : docType === 'hgrn' ? (ord?.hgrnNo || id)
+                    : id;
+      const html = renderDocumentHtml(snap, docType, docNo);
+      if (!html) {
+        sendText(res, 404, 'Document not found');
+        return;
+      }
+      sendHtml(res, 200, html);
+      return;
+    }
+
+    const rfqActionMatch = pathname.match(/^\/api\/rfq\/([^/]+)\/([a-z-]+)$/);
+    if (method === 'POST' && rfqActionMatch) {
+      const [, id, action] = rfqActionMatch;
+      const body = await readJsonBody(req);
+      let result = null;
+      if (action === 'quote') result = { ok: true, rfq: engine.issueQuotation(id, body) };
+      else if (action === 'accept') {
+        const resPo = engine.confirmCustomerPo(id, body);
+        result = { ...resPo, rfq: resPo.order };
+      } else if (action === 'invoice') result = { ok: true, rfq: engine.issueTaxInvoice(id, body) };
+      else if (action === 'ship') result = { ok: true, rfq: engine.dispatchDeliveryOrder(id, body) };
+      else if (action === 'receive') result = { ok: true, rfq: engine.confirmCustomerGrn(id, body) };
+      else if (action === 'supplier-po') {
+        const ord = engine.getOrderFull(id);
+        const lines = (ord?.lines || []).map((l) => ({ sku: l.sku, qty: l.qty, unitCost: l.cost_unit }));
+        const po = engine.createPurchaseOrder({ kind: 'back_to_back', linkedOrderId: id, supplierId: body.supplierId || 'sup-siam-factory', lines });
+        result = { ok: true, po, rfq: engine.getOrderFull(id) };
+      } else if (action === 'supplier-ship') {
+        const ord = engine.getOrderFull(id);
+        if (!ord?.spoNo) throw new Error('No linked SPO');
+        result = { ok: true, po: engine.shipPurchaseOrder(ord.spoNo, body), rfq: engine.getOrderFull(id) };
+      } else if (action === 'hub-receive') {
+        const ord = engine.getOrderFull(id);
+        if (!ord?.spoNo) throw new Error('No linked SPO');
+        const rec = engine.receivePurchaseOrderQc(ord.spoNo, body);
+        engine.matchVendorInvoice3Way(ord.spoNo, {});
+        result = { ...rec, rfq: engine.getOrderFull(id) };
+      } else {
+        sendJson(res, 404, { ok: false, error: `Unknown action: ${action}` });
+        return;
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    /* ============ ERP V2 FULL API SURFACE ============ */
+    if (method === 'GET' && pathname === '/api/v2/bootstrap') {
+      const snap = engine.getBootstrapSnapshot(query.get('customerId') || 'all');
+      sendJson(res, 200, snap);
+      return;
+    }
+
+    const lineageMatch = pathname.match(/^\/api\/v2\/lineage\/(.+)$/);
+    if (method === 'GET' && lineageMatch) {
+      sendJson(res, 200, engine.getDocumentLineage(lineageMatch[1]));
+      return;
+    }
+
+    const glAcctMatch = pathname.match(/^\/api\/v2\/gl-account\/([^/]+)$/);
+    if (method === 'GET' && glAcctMatch) {
+      sendJson(res, 200, engine.getAccountLedger(glAcctMatch[1]));
+      return;
+    }
+
+    const stockCardMatch = pathname.match(/^\/api\/v2\/wms\/stock-card\/(.+)$/);
+    if (method === 'GET' && stockCardMatch) {
+      sendJson(res, 200, engine.getSkuStockCard(stockCardMatch[1]));
+      return;
+    }
+
+    const v2DocMatch = pathname.match(/^\/api\/v2\/doc\/([^/]+)\/([^/]+)$/);
+    if (method === 'GET' && v2DocMatch) {
+      const [, docType, docNo] = v2DocMatch;
+      const snap = engine.getBootstrapSnapshot('all');
+      const html = renderDocumentHtml(snap, docType, docNo);
+      if (!html) {
+        sendText(res, 404, `Document ${docType.toUpperCase()} ${docNo} not found`);
+        return;
+      }
+      sendHtml(res, 200, html);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/orders') {
+      const body = await readJsonBody(req);
+      const order = engine.createSalesOrder(body);
+      sendJson(res, 201, { ok: true, order });
+      return;
+    }
+
+    const v2OrderAct = pathname.match(/^\/api\/v2\/orders\/([^/]+)\/([a-z-]+)$/);
+    if (method === 'POST' && v2OrderAct) {
+      const [, id, action] = v2OrderAct;
+      const body = await readJsonBody(req);
+      let result = null;
+      if (action === 'quote') result = { ok: true, order: engine.issueQuotation(id, body) };
+      else if (action === 'confirm-po') result = engine.confirmCustomerPo(id, body);
+      else if (action === 'invoice') result = { ok: true, order: engine.issueTaxInvoice(id, body) };
+      else if (action === 'dispatch') result = { ok: true, order: engine.dispatchDeliveryOrder(id, body) };
+      else if (action === 'grn') result = { ok: true, order: engine.confirmCustomerGrn(id, body) };
+      else if (action === 'cancel') result = { ok: true, order: engine.cancelSalesOrder(id, body) };
+      else if (action === 'cn-dn') {
+        const ord = engine.getOrderFull(id);
+        if (!ord?.invNo) throw new Error('Order has no Tax Invoice yet');
+        const note = engine.issueCreditDebitNote({ invNo: ord.invNo, kind: body.kind || 'CN', amount: body.amount, reason: body.reason });
+        result = { ok: true, note, order: engine.getOrderFull(id) };
+      } else {
+        sendJson(res, 404, { ok: false, error: `Unknown order action: ${action}` });
+        return;
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/procurement/po') {
+      const body = await readJsonBody(req);
+      const po = engine.createPurchaseOrder(body);
+      sendJson(res, 201, { ok: true, po });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/procurement/auto-replenish') {
+      sendJson(res, 200, engine.runAutoReplenishment());
+      return;
+    }
+
+    const v2PoAct = pathname.match(/^\/api\/v2\/procurement\/([^/]+)\/([a-z0-9-]+)$/);
+    if (method === 'POST' && v2PoAct) {
+      const [, poNo, action] = v2PoAct;
+      const body = await readJsonBody(req);
+      if (action === 'ship') sendJson(res, 200, { ok: true, po: engine.shipPurchaseOrder(poNo, body) });
+      else if (action === 'receive') sendJson(res, 200, engine.receivePurchaseOrderQc(poNo, body));
+      else if (action === 'match-3way') sendJson(res, 200, engine.matchVendorInvoice3Way(poNo, body));
+      else sendJson(res, 404, { ok: false, error: `Unknown PO action: ${action}` });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/wms/adjust') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, product: engine.adjustStock(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/wms/quarantine-dispose') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, product: engine.disposeQuarantineStock(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/tms/stop') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, engine.recordDeliveryStopOutcome(body.stopId || body.doNo, body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/ar/billing-note') {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, { ok: true, billingNote: engine.createBillingNote(body.customerId, body.invNos) });
+      return;
+    }
+
+    const bnPayMatch = pathname.match(/^\/api\/v2\/ar\/billing-note\/([^/]+)\/pay$/);
+    if (method === 'POST' && bnPayMatch) {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, engine.collectBillingNotePayment({ bnNo: bnPayMatch[1], ...body }));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/ar/receipt') {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, engine.recordCustomerReceipt(body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/ar/dunning') {
+      sendJson(res, 200, engine.runAutoDunning());
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/treasury/cheque') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, engine.updateChequeStatus(body.rcNo, body.status));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/ap/payment') {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, engine.recordSupplierPayment(body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/service/ticket') {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, { ok: true, ticket: engine.createServiceTicket(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/service/resolve') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, engine.resolveServiceTicket(body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/service/rma') {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, engine.processRmaClaim(body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/service/pm-reset') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, device: engine.completePrintheadPm(body) });
+      return;
+    }
+
+    const srvActMatch = pathname.match(/^\/api\/v2\/service\/([^/]+)\/([a-z-]+)$/);
+    if (method === 'POST' && srvActMatch) {
+      const [, ticketNo, action] = srvActMatch;
+      const body = await readJsonBody(req);
+      if (action === 'update') sendJson(res, 200, engine.updateServiceCase(ticketNo, body));
+      else if (action === 'parts') sendJson(res, 200, engine.issueServiceSparePart(ticketNo, body));
+      else if (action === 'invoice') sendJson(res, 200, engine.billServiceCase(ticketNo, body));
+      else if (action === 'complete') sendJson(res, 200, engine.completeServiceCase(ticketNo, body));
+      else sendJson(res, 404, { ok: false, error: `Unknown service action: ${action}` });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/master/customer') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, customer: engine.upsertCustomer(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/master/supplier') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, supplier: engine.upsertSupplier(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/master/product') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, product: engine.upsertProduct(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/master/fleet') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, fleet: engine.upsertFleet(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/master/account') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, account: engine.upsertGlAccount(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/master/period') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, period: engine.closeAccountingPeriod(body.ym, body.status || 'CLOSED', body.note || '') });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/automation/config') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, automation: engine.updateAutomationConfig(body) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/automation/run') {
+      sendJson(res, 200, engine.runAutonomousCycle('manual'));
+      return;
+    }
+
+    const excMatch = pathname.match(/^\/api\/v2\/exceptions\/([^/]+)\/resolve$/);
+    if (method === 'POST' && excMatch) {
+      const [, excId] = excMatch;
+      sendJson(res, 200, { ok: true, result: engine.resolveException(excId) });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/simulate') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, engine.simulateScenario(body.scenario));
+      return;
+    }
+
+    /* ============ STUDIO ACCOUNTS, PACKAGES & CLOUD LABEL SYNC ============ */
+    if (method === 'GET' && pathname === '/api/v2/studio/plans') {
+      sendJson(res, 200, { ok: true, plans: studioAuth.listPlans({ includeInactive: false }) });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/v2/studio/oauth/providers') {
+      sendJson(res, 200, { ok: true, providers: studioAuth.getOAuthProviders() });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/oauth/complete') {
+      const body = await readJsonBody(req);
+      const result = studioAuth.oauthLoginOrRegister(body);
+      sendJson(res, result.isNewAccount ? 201 : 200, result);
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/register') {
+      const body = await readJsonBody(req);
+      sendJson(res, 201, studioAuth.register(body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/login') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.login(body));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/logout') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (auth) studioAuth.logout(auth.token);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/v2/studio/me') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, user: auth.user, org: auth.org, entitlements: auth.entitlements });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/v2/studio/labels') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, labels: studioAuth.listLabels(auth), entitlements: auth.entitlements });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/labels') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.upsertLabel(auth, body));
+      return;
+    }
+
+    const studioLabelDelMatch = pathname.match(/^\/api\/v2\/studio\/labels\/([^/]+)$/);
+    if (method === 'DELETE' && studioLabelDelMatch) {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      sendJson(res, 200, studioAuth.deleteLabel(auth, studioLabelDelMatch[1]));
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/upgrade-request') {
+      const auth = studioAuth.authenticate(req.headers.authorization);
+      if (!auth) {
+        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.requestUpgrade(auth, body));
+      return;
+    }
+
+    /* ============ STUDIO ADMIN (ERP CONTROL TOWER) ============ */
+    if (method === 'GET' && pathname === '/api/v2/studio/admin/overview') {
+      sendJson(res, 200, studioAuth.getAdminOverview());
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/admin/plans') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, { ok: true, plan: studioAuth.upsertPlan(body) });
+      return;
+    }
+
+    const studioOrgMatch = pathname.match(/^\/api\/v2\/studio\/admin\/orgs\/([^/]+)$/);
+    if (method === 'POST' && studioOrgMatch) {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.updateOrgSubscription(studioOrgMatch[1], body));
+      return;
+    }
+
+    const studioUserMatch = pathname.match(/^\/api\/v2\/studio\/admin\/users\/([^/]+)$/);
+    if (method === 'POST' && studioUserMatch) {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, studioAuth.updateUserStatus(studioUserMatch[1], body));
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      sendJson(res, 404, { ok: false, error: `Route not found: ${method} ${pathname}` });
+      return;
+    }
+
+    serveStatic(res, pathname);
+  } catch (err) {
+    const status = Number(err.status) || 400;
+    console.error(`[API ERROR] ${method} ${pathname}:`, err.message);
+    const payload = { ok: false, error: err.message || 'Internal error' };
+    if (err.code) payload.code = err.code;
+    if (err.entitlements) payload.entitlements = err.entitlements;
+    if (err.feature) payload.feature = err.feature;
+    sendJson(res, status, payload);
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`activeLABEL Autonomous Label ERP v2 listening on http://${HOST}:${PORT}`);
+  console.log(`SQLite ACID DB: ${DB_PATH}`);
+});

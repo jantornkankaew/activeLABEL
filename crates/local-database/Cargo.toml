@@ -1,0 +1,11 @@
+[package]
+name = "local-database"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+printer-abstraction = { path = "../printer-abstraction" }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }

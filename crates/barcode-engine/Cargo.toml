@@ -1,0 +1,11 @@
+[package]
+name = "barcode-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+raster-engine = { path = "../raster-engine" }
+shared-models = { path = "../shared-models" }
+thiserror = { workspace = true }

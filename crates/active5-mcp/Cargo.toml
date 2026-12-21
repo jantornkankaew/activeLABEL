@@ -1,0 +1,23 @@
+[package]
+name = "active5-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+compatibility-engine = { path = "../compatibility-engine" }
+cost-engine = { path = "../cost-engine" }
+inventory-engine = { path = "../inventory-engine" }
+label-document = { path = "../label-document" }
+local-database = { path = "../local-database" }
+printer-abstraction = { path = "../printer-abstraction" }
+printer-adapters = { path = "../printer-adapters" }
+quality-analyzer = { path = "../quality-analyzer" }
+raster-engine = { path = "../raster-engine" }
+rfid-core = { path = "../rfid-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+shared-models = { path = "../shared-models" }
+sync-engine = { path = "../sync-engine" }
+usage-analytics = { path = "../usage-analytics" }

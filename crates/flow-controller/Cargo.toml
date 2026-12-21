@@ -1,0 +1,10 @@
+[package]
+name = "flow-controller"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+printer-abstraction = { path = "../printer-abstraction" }
+shared-models = { path = "../shared-models" }

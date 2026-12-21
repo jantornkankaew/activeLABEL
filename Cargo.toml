@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/shared-models",
+    "crates/label-document",
+    "crates/printer-abstraction",
+    "crates/local-database",
+    "crates/local-api",
+    "crates/raster-engine",
+    "crates/barcode-engine",
+    "crates/printer-adapters",
+    "crates/printer-simulator",
+    "crates/print-engine",
+    "crates/flow-controller",
+    "crates/usage-analytics",
+    "crates/quality-analyzer",
+    "crates/local-service",
+    "crates/font-engine",
+    "crates/active5-mcp",
+    "crates/active5-cli",
+    "crates/rfid-core",
+    "crates/cost-engine",
+    "crates/inventory-engine",
+    "crates/compatibility-engine",
+    "crates/sync-engine",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+rusqlite = "0.32"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.26", features = ["v4", "serde"] }

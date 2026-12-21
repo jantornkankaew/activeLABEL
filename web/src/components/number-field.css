@@ -1,0 +1,102 @@
+.nf-root {
+  display: inline-flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.nf-root:hover:not(.disabled):not(:focus-within) {
+  border-color: #94a3b8;
+}
+
+.nf-root:focus-within:not(.disabled) {
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 3px rgba(0, 140, 210, 0.15), inset 0 1px 2px rgba(15, 23, 42, 0.02);
+}
+
+.nf-root.disabled {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+  box-shadow: none;
+  opacity: 0.65;
+}
+
+.nf-root.compact {
+  height: 28px;
+  border-radius: 7px;
+}
+
+.nf-btn {
+  width: 28px;
+  min-width: 28px;
+  height: 100% !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #f8fafc !important;
+  color: #475569 !important;
+  box-shadow: none !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.nf-root.compact .nf-btn {
+  width: 22px;
+  min-width: 22px;
+}
+
+.nf-btn.dec {
+  border-right: 1px solid #e2e8f0 !important;
+}
+
+.nf-btn.inc {
+  border-left: 1px solid #e2e8f0 !important;
+}
+
+.nf-btn:hover:not(:disabled) {
+  background: #eef2f6 !important;
+  color: #008cd2 !important;
+}
+
+.nf-btn:active:not(:disabled) {
+  transform: none !important;
+  background: #e2e8f0 !important;
+}
+
+.nf-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100% !important;
+  padding: 0 6px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  text-align: center;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.nf-root.compact .nf-input {
+  font-size: 11.5px !important;
+  padding: 0 4px !important;
+}
+
+.nf-input:focus {
+  outline: none !important;
+  box-shadow: none !important;
+}

@@ -1,0 +1,516 @@
+import { getTelemetrySettings, saveTelemetrySettings } from '../telemetry';
+import type { LabelDocument } from '../types';
+
+const SESSION_KEY = 'activelabel.studio.session.v1';
+
+export type StudioFeatureKey =
+  | 'batchPrint'
+  | 'aiDesigner'
+  | 'rfidEncode'
+  | 'companyTemplates'
+  | 'multiAcross'
+  | 'serialization';
+
+export interface StudioFeatures {
+  batchPrint: boolean;
+  aiDesigner: boolean;
+  rfidEncode: boolean;
+  companyTemplates: boolean;
+  multiAcross: boolean;
+  serialization: boolean;
+}
+
+export interface StudioPlan {
+  code: string;
+  name: string;
+  priceThb: number;
+  maxLabels: number; // -1 = unlimited
+  maxUsers: number;
+  features: StudioFeatures;
+  description: string;
+  active: boolean;
+}
+
+export interface StudioUser {
+  id: string;
+  orgId: string;
+  email: string;
+  fullName: string;
+  role: 'owner' | 'admin' | 'member' | string;
+  status: string;
+}
+
+export interface StudioOrg {
+  id: string;
+  name: string;
+  customerId: string;
+  planCode: string;
+  status: string;
+  upgradeRequestedPlan?: string;
+  upgradeNote?: string;
+}
+
+export interface StudioEntitlements {
+  planCode: string;
+  planName: string;
+  priceThb: number;
+  maxLabels: number;
+  usedLabels: number;
+  remainingLabels: number;
+  maxUsers: number;
+  features: StudioFeatures;
+  status: string;
+  upgradeRequestedPlan: string;
+  upgradeNote: string;
+  syncedAt: number;
+  graceUntil: number;
+}
+
+export type OAuthProviderId = 'google' | 'microsoft' | 'line' | 'apple';
+
+export interface OAuthProviderInfo {
+  id: OAuthProviderId;
+  name: string;
+  configured: boolean;
+  mode: 'oauth2' | 'local_dev';
+}
+
+export interface StudioSession {
+  mode: 'account' | 'guest';
+  token: string;
+  user: StudioUser | null;
+  org: StudioOrg | null;
+  entitlements: StudioEntitlements;
+  provider?: OAuthProviderId | 'password';
+  localOnly?: boolean;
+}
+
+export interface CloudLabelRecord {
+  id: string;
+  orgId: string;
+  ownerUserId: string;
+  visibility: 'personal' | 'company';
+  title: string;
+  widthMm: number;
+  heightMm: number;
+  doc: LabelDocument;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const DEFAULT_FREE_ENTITLEMENTS: StudioEntitlements = {
+  planCode: 'FREE',
+  planName: 'Free',
+  priceThb: 0,
+  maxLabels: 10,
+  usedLabels: 0,
+  remainingLabels: 10,
+  maxUsers: 1,
+  features: {
+    batchPrint: false,
+    aiDesigner: false,
+    rfidEncode: false,
+    companyTemplates: false,
+    multiAcross: true,
+    serialization: true,
+  },
+  status: 'ACTIVE',
+  upgradeRequestedPlan: '',
+  upgradeNote: '',
+  syncedAt: 0,
+  graceUntil: 0,
+};
+
+export const FALLBACK_PLANS: StudioPlan[] = [
+  {
+    code: 'FREE',
+    name: 'Free',
+    priceThb: 0,
+    maxLabels: 10,
+    maxUsers: 1,
+    features: {
+      batchPrint: false,
+      aiDesigner: false,
+      rfidEncode: false,
+      companyTemplates: false,
+      multiAcross: true,
+      serialization: true,
+    },
+    description: 'Single-user starter plan: up to 10 saved labels with 1-bit thermal printing, barcodes, QR, and serialization.',
+    active: true,
+  },
+  {
+    code: 'PRO',
+    name: 'Pro',
+    priceThb: 490,
+    maxLabels: -1,
+    maxUsers: 1,
+    features: {
+      batchPrint: true,
+      aiDesigner: true,
+      rfidEncode: false,
+      companyTemplates: false,
+      multiAcross: true,
+      serialization: true,
+    },
+    description: 'Unlimited labels with CSV/Excel Batch Print and AI Label Designer.',
+    active: true,
+  },
+  {
+    code: 'TEAM',
+    name: 'Team / Enterprise',
+    priceThb: 1490,
+    maxLabels: -1,
+    maxUsers: 10,
+    features: {
+      batchPrint: true,
+      aiDesigner: true,
+      rfidEncode: true,
+      companyTemplates: true,
+      multiAcross: true,
+      serialization: true,
+    },
+    description: 'Multi-user organization workspace with Company Template Library, RFID EPC encoding, and unlimited labels.',
+    active: true,
+  },
+];
+
+export const FEATURE_LABELS: Record<StudioFeatureKey, string> = {
+  batchPrint: 'Batch Print (CSV / Excel)',
+  aiDesigner: 'AI Label Designer',
+  rfidEncode: 'RFID EPC Encoding',
+  companyTemplates: 'Company Template Library',
+  multiAcross: 'Multi-Across Layout (2–4/row)',
+  serialization: 'Serialization & Last Counter',
+};
+
+function apiBase(): string {
+  return (getTelemetrySettings().endpoint || 'http://127.0.0.1:4180').replace(/\/+$/, '');
+}
+
+export function loadStudioSession(): StudioSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StudioSession;
+    if (!parsed || (parsed.mode !== 'account' && parsed.mode !== 'guest')) return null;
+    return {
+      ...parsed,
+      entitlements: parsed.entitlements || { ...DEFAULT_FREE_ENTITLEMENTS },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveStudioSession(session: StudioSession | null): void {
+  try {
+    if (!session) {
+      localStorage.removeItem(SESSION_KEY);
+    } else {
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function createGuestSession(): StudioSession {
+  const session: StudioSession = {
+    mode: 'guest',
+    token: '',
+    user: null,
+    org: null,
+    entitlements: { ...DEFAULT_FREE_ENTITLEMENTS },
+    localOnly: true,
+  };
+  saveStudioSession(session);
+  return session;
+}
+
+export function hasStudioFeature(session: StudioSession | null, feature: StudioFeatureKey): boolean {
+  const ent = session?.entitlements || DEFAULT_FREE_ENTITLEMENTS;
+  return Boolean(ent.features?.[feature]);
+}
+
+export function getEffectiveLabelCount(session: StudioSession | null, localSavedCount: number): number {
+  if (session?.mode === 'account') {
+    return Math.max(session.entitlements?.usedLabels ?? 0, localSavedCount);
+  }
+  return localSavedCount;
+}
+
+export function isQuotaFull(session: StudioSession | null, localSavedCount: number): boolean {
+  const ent = session?.entitlements || DEFAULT_FREE_ENTITLEMENTS;
+  if (ent.maxLabels === -1) return false;
+  return getEffectiveLabelCount(session, localSavedCount) >= ent.maxLabels;
+}
+
+export function canCreateStudioLabel(session: StudioSession | null, localSavedCount: number): boolean {
+  return !isQuotaFull(session, localSavedCount);
+}
+
+export interface StudioApiError extends Error {
+  status?: number;
+  code?: string;
+  entitlements?: StudioEntitlements;
+  feature?: string;
+}
+
+async function studioFetch<T>(
+  path: string,
+  options: { method?: string; body?: unknown; token?: string } = {},
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+
+  const res = await fetch(`${apiBase()}${path}`, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Request failed (${res.status})`) as StudioApiError;
+    err.status = res.status;
+    err.code = data.code;
+    err.entitlements = data.entitlements;
+    err.feature = data.feature;
+    throw err;
+  }
+  return data as T;
+}
+
+export async function registerStudioAccount(payload: {
+  fullName: string;
+  companyName: string;
+  email: string;
+  password: string;
+}): Promise<StudioSession> {
+  const res = await studioFetch<{
+    ok: true;
+    token: string;
+    user: StudioUser;
+    org: StudioOrg;
+    entitlements: StudioEntitlements;
+  }>('/api/v2/studio/register', { method: 'POST', body: payload });
+
+  if (res.org.customerId) {
+    saveTelemetrySettings({
+      customerId: res.org.customerId,
+      customerName: res.org.name,
+    });
+  }
+  const session: StudioSession = {
+    mode: 'account',
+    token: res.token,
+    user: res.user,
+    org: res.org,
+    entitlements: res.entitlements,
+    localOnly: false,
+  };
+  saveStudioSession(session);
+  return session;
+}
+
+export async function loginStudioAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<StudioSession> {
+  const res = await studioFetch<{
+    ok: true;
+    token: string;
+    user: StudioUser;
+    org: StudioOrg;
+    entitlements: StudioEntitlements;
+  }>('/api/v2/studio/login', { method: 'POST', body: payload });
+
+  if (res.org.customerId) {
+    saveTelemetrySettings({
+      customerId: res.org.customerId,
+      customerName: res.org.name,
+    });
+  }
+  const session: StudioSession = {
+    mode: 'account',
+    token: res.token,
+    user: res.user,
+    org: res.org,
+    entitlements: res.entitlements,
+    localOnly: false,
+  };
+  saveStudioSession(session);
+  return session;
+}
+
+export async function logoutStudioAccount(session: StudioSession | null): Promise<void> {
+  if (session?.mode === 'account' && session.token) {
+    try {
+      await studioFetch('/api/v2/studio/logout', { method: 'POST', token: session.token });
+    } catch {
+      // ignore network error on logout
+    }
+  }
+  saveStudioSession(null);
+}
+
+export async function refreshStudioSession(session: StudioSession): Promise<StudioSession> {
+  if (session.mode !== 'account' || !session.token) return session;
+  try {
+    const res = await studioFetch<{
+      ok: true;
+      user: StudioUser;
+      org: StudioOrg;
+      entitlements: StudioEntitlements;
+    }>('/api/v2/studio/me', { token: session.token });
+    const updated: StudioSession = {
+      ...session,
+      user: res.user,
+      org: res.org,
+      entitlements: res.entitlements,
+      localOnly: false,
+    };
+    saveStudioSession(updated);
+    return updated;
+  } catch (err) {
+    const e = err as StudioApiError;
+    if (e.status === 401) {
+      saveStudioSession(null);
+      throw err;
+    }
+    // Graceful local continuity if central server is temporarily unreachable
+    return { ...session, localOnly: true };
+  }
+}
+
+export async function fetchStudioPlans(): Promise<StudioPlan[]> {
+  try {
+    const res = await studioFetch<{ ok: true; plans: StudioPlan[] }>('/api/v2/studio/plans');
+    return Array.isArray(res.plans) && res.plans.length > 0 ? res.plans : FALLBACK_PLANS;
+  } catch {
+    return FALLBACK_PLANS;
+  }
+}
+
+export async function listCloudLabels(
+  session: StudioSession,
+): Promise<{ labels: CloudLabelRecord[]; entitlements: StudioEntitlements }> {
+  const res = await studioFetch<{
+    ok: true;
+    labels: CloudLabelRecord[];
+    entitlements: StudioEntitlements;
+  }>('/api/v2/studio/labels', { token: session.token });
+  saveStudioSession({ ...session, entitlements: res.entitlements, localOnly: false });
+  return { labels: res.labels, entitlements: res.entitlements };
+}
+
+export async function saveCloudLabel(
+  session: StudioSession,
+  doc: LabelDocument,
+  visibility: 'personal' | 'company' = 'personal',
+): Promise<{ label: CloudLabelRecord; entitlements: StudioEntitlements }> {
+  const res = await studioFetch<{
+    ok: true;
+    label: CloudLabelRecord;
+    entitlements: StudioEntitlements;
+  }>('/api/v2/studio/labels', {
+    method: 'POST',
+    token: session.token,
+    body: {
+      id: doc.id,
+      title: doc.title,
+      doc,
+      visibility,
+    },
+  });
+  saveStudioSession({ ...session, entitlements: res.entitlements, localOnly: false });
+  return { label: res.label, entitlements: res.entitlements };
+}
+
+export async function deleteCloudLabel(
+  session: StudioSession,
+  labelId: string,
+): Promise<StudioEntitlements> {
+  const res = await studioFetch<{ ok: true; entitlements: StudioEntitlements }>(
+    `/api/v2/studio/labels/${encodeURIComponent(labelId)}`,
+    { method: 'DELETE', token: session.token },
+  );
+  saveStudioSession({ ...session, entitlements: res.entitlements, localOnly: false });
+  return res.entitlements;
+}
+
+export async function submitUpgradeRequest(
+  session: StudioSession,
+  targetPlan: string,
+  note = '',
+): Promise<StudioEntitlements> {
+  const res = await studioFetch<{ ok: true; entitlements: StudioEntitlements }>(
+    '/api/v2/studio/upgrade-request',
+    {
+      method: 'POST',
+      token: session.token,
+      body: { targetPlan, note },
+    },
+  );
+  saveStudioSession({ ...session, entitlements: res.entitlements, localOnly: false });
+  return res.entitlements;
+}
+
+const FALLBACK_OAUTH_PROVIDERS: OAuthProviderInfo[] = [
+  { id: 'google', name: 'Google', configured: false, mode: 'local_dev' },
+  { id: 'microsoft', name: 'Microsoft', configured: false, mode: 'local_dev' },
+  { id: 'line', name: 'LINE', configured: false, mode: 'local_dev' },
+  { id: 'apple', name: 'Apple', configured: false, mode: 'local_dev' },
+];
+
+export async function fetchOAuthProviders(): Promise<OAuthProviderInfo[]> {
+  try {
+    const res = await studioFetch<{ ok: true; providers: OAuthProviderInfo[] }>(
+      '/api/v2/studio/oauth/providers',
+    );
+    return Array.isArray(res.providers) && res.providers.length > 0
+      ? res.providers
+      : FALLBACK_OAUTH_PROVIDERS;
+  } catch {
+    return FALLBACK_OAUTH_PROVIDERS;
+  }
+}
+
+export async function completeOAuthLogin(payload: {
+  provider: OAuthProviderId;
+  email: string;
+  fullName: string;
+  companyName?: string;
+}): Promise<StudioSession> {
+  const res = await studioFetch<{
+    ok: true;
+    token: string;
+    user: StudioUser;
+    org: StudioOrg;
+    entitlements: StudioEntitlements;
+    provider: OAuthProviderId;
+  }>('/api/v2/studio/oauth/complete', {
+    method: 'POST',
+    body: payload,
+  });
+
+  if (res.org.customerId) {
+    saveTelemetrySettings({
+      customerId: res.org.customerId,
+      customerName: res.org.name,
+    });
+  }
+  const session: StudioSession = {
+    mode: 'account',
+    token: res.token,
+    user: res.user,
+    org: res.org,
+    entitlements: res.entitlements,
+    provider: res.provider,
+    localOnly: false,
+  };
+  saveStudioSession(session);
+  return session;
+}

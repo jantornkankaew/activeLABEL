@@ -1,0 +1,15 @@
+[package]
+name = "print-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+local-database = { path = "../local-database" }
+printer-abstraction = { path = "../printer-abstraction" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+printer-simulator = { path = "../printer-simulator" }
