@@ -22,7 +22,7 @@ import {
 } from '../auth/studioAuth';
 import { BrandLogo } from '../editor/BrandLogo';
 import { LabelSvgRenderer } from '../editor/LabelSvgRenderer';
-import { INDUSTRY_TEMPLATES } from '../editor/industryTemplates';
+import { SHOWCASE_LABELS } from './showcaseLabels';
 import './landing.css';
 
 interface LandingPageProps {
@@ -40,19 +40,13 @@ const FEATURE_ORDER: StudioFeatureKey[] = [
   'companyTemplates',
 ];
 
-const PREVIEW_TEMPLATES: Array<{ id: string; label: string }> = [
-  { id: 'retail-50x25', label: 'Retail 50×25' },
-  { id: 'ship-100x150', label: 'Waybill 100×150' },
-  { id: 'food-60x40', label: 'Food & อย. 60×40' },
-];
-
 export const LandingPage: React.FC<LandingPageProps> = ({
   onOpenAuth,
   onContinueLocal,
   onQuickDemoLogin,
 }) => {
   const [plans, setPlans] = useState<StudioPlan[]>(FALLBACK_PLANS);
-  const [activePreviewId, setActivePreviewId] = useState<string>('retail-50x25');
+  const [activePreviewId, setActivePreviewId] = useState<string>(SHOWCASE_LABELS[0].id);
   const [renderMode, setRenderMode] = useState<'vector' | 'thermal1bit'>('vector');
   const [previewDpi, setPreviewDpi] = useState<203 | 300>(203);
   const [demoBusy, setDemoBusy] = useState(false);
@@ -64,15 +58,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   const previewTemplate = useMemo(
     () =>
-      INDUSTRY_TEMPLATES.find((t) => t.id === activePreviewId) ??
-      INDUSTRY_TEMPLATES[0],
+      SHOWCASE_LABELS.find((t) => t.id === activePreviewId) ??
+      SHOWCASE_LABELS[0],
     [activePreviewId],
   );
 
   const previewSpecs = useMemo(() => {
     const wMm = Math.max(1, previewTemplate.doc.width);
     const hMm = Math.max(1, previewTemplate.doc.height);
-    const scale = Math.min(460 / wMm, 235 / hMm);
+    const scale = Math.min(480 / wMm, 290 / hMm);
     const widthPx = Math.round(wMm * scale);
     const heightPx = Math.round(hMm * scale);
     const widthDots = Math.round((wMm * previewDpi) / 25.4);
@@ -206,7 +200,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
               <div className="lp-stage-controls">
                 <div className="lp-seg-group" role="tablist" aria-label="Template Selector">
-                  {PREVIEW_TEMPLATES.map((t) => (
+                  {SHOWCASE_LABELS.map((t) => (
                     <button
                       key={t.id}
                       type="button"
@@ -215,7 +209,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       className={`lp-seg-pill ${activePreviewId === t.id ? 'active' : ''}`}
                       onClick={() => setActivePreviewId(t.id)}
                     >
-                      {t.label}
+                      {t.tabLabel}
                     </button>
                   ))}
                 </div>
@@ -349,13 +343,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 AI จะถอดโครงสร้าง ข้อความ และบาร์โค้ดให้พร้อมแก้ไขและพิมพ์ได้ทันที
               </p>
               <div className="lp-across-demo" aria-hidden="true">
-                {['ฉลากราคา', 'ใบปะหน้า', 'ฉลากสินค้า'].map((lbl, idx) => (
-                  <div key={lbl} className="lp-mini-tag">
-                    <span>{lbl}</span>
-                    <div className="lp-mini-bars" />
-                    <span style={{ color: '#64748b' }}>AI Ready #{idx + 1}</span>
-                  </div>
-                ))}
+                {SHOWCASE_LABELS.map((item) => {
+                  const s = Math.min(160 / item.doc.width, 92 / item.doc.height);
+                  const wPx = Math.round(item.doc.width * s);
+                  const hPx = Math.round(item.doc.height * s);
+                  return (
+                    <div key={item.id} className="lp-mini-tag">
+                      <div className="lp-mini-svg-stage">
+                        <div className="lp-mini-svg-frame" style={{ width: wPx, height: hPx }}>
+                          <LabelSvgRenderer doc={item.doc} widthPx={wPx} heightPx={hPx} />
+                        </div>
+                      </div>
+                      <div className="lp-mini-caption">
+                        <span>{item.shortTitle}</span>
+                        <span style={{ color: '#64748b' }}>
+                          {item.doc.width}×{item.doc.height}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </article>
 

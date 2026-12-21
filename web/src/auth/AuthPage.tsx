@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowLeft, Check } from 'lucide-react';
 import { BrandLogo } from '../editor/BrandLogo';
 import { LabelSvgRenderer } from '../editor/LabelSvgRenderer';
-import { INDUSTRY_TEMPLATES } from '../editor/industryTemplates';
+import { SHOWCASE_LABELS } from '../landing/showcaseLabels';
 import { AuthFormPanel } from './AuthFormPanel';
 import type { StudioSession } from './studioAuth';
 import './auth.css';
@@ -20,9 +20,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onBack,
   onAuthenticated,
 }) => {
-  const sampleTpl =
-    INDUSTRY_TEMPLATES.find((t) => t.id === 'retail-50x25') ??
-    INDUSTRY_TEMPLATES[0];
+  const sampleTpl = SHOWCASE_LABELS[0];
 
   return (
     <div className="sa-page">
@@ -62,7 +60,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
         <div className="sa-showcase-preview">
           <div className="sa-showcase-svg">
-            <LabelSvgRenderer doc={sampleTpl.doc} widthPx={210} heightPx={105} />
+            <LabelSvgRenderer doc={sampleTpl.doc} widthPx={220} heightPx={128} />
           </div>
           <div style={{ minWidth: 160 }}>
             <div style={{ fontSize: 13.5, fontWeight: 700 }}>{sampleTpl.doc.title}</div>

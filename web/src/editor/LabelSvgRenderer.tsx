@@ -9,12 +9,14 @@ function renderBarcodeBarsSvg(symbology: string, content: string): string | null
     const svg = bwipjs.toSVG({
       bcid: symbology || 'code128',
       text: content || 'SAMPLE',
-      scale: 2,
+      scale: 3,
       includetext: false,
-      ...(is2d ? { paddingwidth: 2, paddingheight: 2 } : { height: 10 }),
+      ...(is2d
+        ? { paddingwidth: 2, paddingheight: 2 }
+        : { height: 11, paddingwidth: 4, paddingheight: 0 }),
       ...(symbology === 'code93' ? { includecheck: true } : {}),
     });
-    const par = is2d ? 'xMidYMid meet' : 'none';
+    const par = 'xMidYMid meet';
     return svg.replace(
       '<svg ',
       `<svg shape-rendering="crispEdges" style="width:100%;height:100%;display:block" preserveAspectRatio="${par}" `,
