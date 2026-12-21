@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   Boxes,
   Calculator,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -16,12 +18,14 @@ import {
   Home,
   LayoutGrid,
   Lock,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Printer,
   Radio,
   Search,
   Settings,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Trash2,
@@ -315,6 +319,19 @@ function loadInitialStock() {
   return STOCK_ITEMS;
 }
 
+function getUserInitials(name?: string | null, email?: string | null): string {
+  const src = (name || email || 'U').trim();
+  const words = src
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^A-Za-z0-9\u0E00-\u0E7F]+/, ''))
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  }
+  const clean = src.replace(/[^A-Za-z0-9\u0E00-\u0E7F]+/g, '');
+  return (clean || 'U').slice(0, 2).toUpperCase();
+}
+
 export const StartScreen: React.FC<StartScreenProps> = ({
   recentJobs,
   hasActiveDoc,
@@ -352,6 +369,33 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   const insights = useMemo(() => deriveLearnedInsights(habitProfile), [habitProfile]);
 
   const [nav, setNav] = useState<NavSection>(initialNav);
+  const [profileTab, setProfileTab] = useState<'general' | 'security' | 'cancel'>('general');
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const openProfileSection = (tab: 'general' | 'security' | 'cancel') => {
+    setProfileTab(tab);
+    setNav('profile');
+    setProfileMenuOpen(false);
+  };
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProfileMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [profileMenuOpen]);
   const [profFullName, setProfFullName] = useState(studioSession?.user?.fullName || '');
   const [profCompany, setProfCompany] = useState(studioSession?.org?.name || '');
   const [profPhone, setProfPhone] = useState(studioSession?.user?.phone || '');
@@ -683,33 +727,13 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         <div className="start-sidebar-footer">
           <div className="start-divider" />
           {!sidebarCollapsed && (
-            <div className="sa-quota-card" style={{ margin: '2px 0 6px' }}>
-              <button
-                type="button"
-                className="sa-quota-trigger"
-                onClick={() => setNav('profile')}
-                title="จัดการโปรไฟล์และบัญชี"
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div className="sa-quota-user">
-                    {studioSession?.mode === 'account'
-                      ? studioSession.org?.name || studioSession.user?.fullName
-                      : 'Local Workspace'}
-                  </div>
-                  <div className="sa-quota-email">
-                    {studioSession?.mode === 'account'
-                      ? studioSession.user?.email
-                      : 'Sign in to sync labels'}
-                  </div>
-                </div>
+            <div className="sa-compact-quota">
+              <div className="sa-compact-quota-top">
                 <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
                   {ent.planCode}
                 </span>
-              </button>
-              <div style={{ fontSize: 11.5, fontWeight: 600, color: '#334155', display: 'flex', justifyContent: 'space-between' }}>
-                <span>Saved Labels</span>
                 <span className="tabular-nums">
-                  {effectiveUsed} / {ent.maxLabels === -1 ? '∞' : ent.maxLabels}
+                  {effectiveUsed} / {ent.maxLabels === -1 ? '∞' : ent.maxLabels} labels
                 </span>
               </div>
               {ent.maxLabels > 0 && (
@@ -723,41 +747,29 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   />
                 </div>
               )}
-              <div className="sa-quota-actions">
-                {ent.planCode === 'FREE' && onRequestUpgrade && (
+              {studioSession?.mode === 'account' ? (
+                ent.planCode === 'FREE' && onRequestUpgrade && (
                   <button
                     type="button"
                     className="sa-btn-green"
-                    style={{ flex: 1, height: 28, fontSize: 11.5, padding: '0 8px' }}
+                    style={{ width: '100%', height: 28, minHeight: 28, fontSize: 11.5, padding: '0 8px' }}
                     onClick={() => onRequestUpgrade('Upgrade to unlock unlimited labels, Batch Print, AI Designer, and RFID.')}
                   >
-                    Upgrade
+                    Upgrade Plan
                   </button>
-                )}
-                {studioSession?.mode === 'account' ? (
-                  onSignOut && (
-                    <button
-                      type="button"
-                      className="sa-btn-secondary"
-                      style={{ flex: 1, height: 28, fontSize: 11.5, padding: '0 8px' }}
-                      onClick={onSignOut}
-                    >
-                      Sign Out
-                    </button>
-                  )
-                ) : (
-                  onOpenAuth && (
-                    <button
-                      type="button"
-                      className="sa-btn-secondary"
-                      style={{ flex: 1, height: 28, fontSize: 11.5, padding: '0 8px' }}
-                      onClick={onOpenAuth}
-                    >
-                      Sign In
-                    </button>
-                  )
-                )}
-              </div>
+                )
+              ) : (
+                onOpenAuth && (
+                  <button
+                    type="button"
+                    className="sa-btn-secondary"
+                    style={{ width: '100%', height: 28, minHeight: 28, fontSize: 11.5, padding: '0 8px' }}
+                    onClick={onOpenAuth}
+                  >
+                    Sign In to Sync
+                  </button>
+                )
+              )}
             </div>
           )}
           <button
@@ -771,7 +783,6 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             {!sidebarCollapsed && <span className="start-nav-text">Open Local File...</span>}
           </button>
           {navBtn('cloud', 'Cloud Drive', <Cloud size={16} />)}
-          {navBtn('profile', 'โปรไฟล์ & บัญชี', <UserCircle2 size={16} />)}
           {navBtn('settings', 'Settings & Privacy', <Settings size={16} />)}
         </div>
 
@@ -811,15 +822,17 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             </p>
           </div>
           <div className="start-actions-row">
-            <div className="start-search">
-              <Search size={15} color="#64748b" />
-              <input
-                type="text"
-                placeholder="Search templates, sizes, recent..."
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
+            {nav !== 'profile' && (
+              <div className="start-search">
+                <Search size={15} color="#64748b" />
+                <input
+                  type="text"
+                  placeholder="Search templates, sizes, recent..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+            )}
             <button
               type="button"
               className="btn-primary"
@@ -835,6 +848,133 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             >
               <FilePlus2 size={15} /> New Blank
             </button>
+
+            <div className="sa-profile-anchor" ref={profileMenuRef}>
+              {studioSession?.mode === 'account' && studioSession.user ? (
+                <>
+                  <button
+                    type="button"
+                    className="sa-topbar-profile"
+                    aria-haspopup="menu"
+                    aria-expanded={profileMenuOpen}
+                    aria-label="เปิดเมนูโปรไฟล์และบัญชี"
+                    onClick={() => setProfileMenuOpen((open) => !open)}
+                  >
+                    <span className="sa-topbar-avatar">
+                      {getUserInitials(studioSession.user.fullName, studioSession.user.email)}
+                    </span>
+                    <span className="sa-topbar-name">
+                      {studioSession.user.fullName || studioSession.org?.name}
+                    </span>
+                    <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
+                      {ent.planCode}
+                    </span>
+                    <ChevronDown size={14} color="#64748b" />
+                  </button>
+
+                  {profileMenuOpen && (
+                    <div className="sa-profile-popover" role="menu">
+                      <div className="sa-popover-head">
+                        <div className="sa-popover-identity">
+                          <span className="sa-popover-avatar">
+                            {getUserInitials(studioSession.user.fullName, studioSession.user.email)}
+                          </span>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div className="sa-quota-user">{studioSession.user.fullName}</div>
+                            <div className="sa-quota-email">{studioSession.org?.name}</div>
+                            <div className="sa-quota-email" style={{ fontSize: 10.5 }}>{studioSession.user.email}</div>
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, fontWeight: 600, color: '#334155' }}>
+                            <span>Saved Labels</span>
+                            <span className="tabular-nums">
+                              {effectiveUsed} / {ent.maxLabels === -1 ? '∞' : ent.maxLabels}
+                            </span>
+                          </div>
+                          {ent.maxLabels > 0 && (
+                            <div className="sa-quota-bar">
+                              <div
+                                className="sa-quota-fill"
+                                style={{
+                                  width: `${Math.min(100, Math.round((effectiveUsed / ent.maxLabels) * 100))}%`,
+                                  background: quotaReached ? '#dc2626' : '#008cd2',
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="sa-menu-item"
+                        onClick={() => openProfileSection('general')}
+                      >
+                        <UserCircle2 size={15} /> ข้อมูลส่วนตัวและบริษัท
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="sa-menu-item"
+                        onClick={() => openProfileSection('security')}
+                      >
+                        <ShieldCheck size={15} /> เปลี่ยนรหัสผ่าน &amp; ความปลอดภัย
+                      </button>
+                      {ent.planCode === 'FREE' && onRequestUpgrade && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="sa-menu-item"
+                          onClick={() => {
+                            setProfileMenuOpen(false);
+                            onRequestUpgrade('Upgrade to unlock unlimited labels, Batch Print, AI Designer, and RFID.');
+                          }}
+                        >
+                          <Sparkles size={15} color="#6eb43f" /> อัปเกรดแพ็กเกจ
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="sa-menu-item danger"
+                        onClick={() => openProfileSection('cancel')}
+                      >
+                        <Trash2 size={15} /> ยกเลิกสมาชิก (สำรอง 10 วัน)
+                      </button>
+                      {onSignOut && (
+                        <>
+                          <div className="sa-popover-divider" />
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="sa-menu-item"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              onSignOut();
+                            }}
+                          >
+                            <LogOut size={15} /> ออกจากระบบ (Sign Out)
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : (
+                onOpenAuth && (
+                  <button
+                    type="button"
+                    className="sa-topbar-profile"
+                    onClick={onOpenAuth}
+                  >
+                    <span className="sa-topbar-avatar guest">L</span>
+                    <span className="sa-topbar-name">Local · เข้าสู่ระบบ</span>
+                  </button>
+                )
+              )}
+            </div>
           </div>
         </div>
 
@@ -1702,7 +1842,70 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               </div>
             ) : (
               <div className="sa-profile-grid">
-                {/* Card 1: Profile & Company Info */}
+                {/* Identity Banner */}
+                <div className="sa-profile-banner">
+                  <div className="sa-profile-banner-left">
+                    <div className="sa-profile-avatar-lg">
+                      {getUserInitials(studioSession.user.fullName, studioSession.user.email)}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 17, color: '#0f172a' }}>{studioSession.user.fullName}</strong>
+                        <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
+                          {ent.planName} ({ent.planCode})
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 13, color: '#334155', marginTop: 2 }}>
+                        {studioSession.org?.name} · {studioSession.user.email}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: '#64748b', marginTop: 3 }}>
+                        ฉลากบนคลาวด์: <strong className="tabular-nums">{ent.usedLabels}</strong> /{' '}
+                        {ent.maxLabels === -1 ? 'ไม่จำกัด' : `${ent.maxLabels} ฉลาก`}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="sa-btn-secondary"
+                    onClick={() => setNav('overview')}
+                  >
+                    <ArrowLeft size={14} /> กลับ Overview
+                  </button>
+                </div>
+
+                {/* 3 Segmented Pill Tabs */}
+                <div className="sa-profile-tabs" role="tablist" aria-label="หมวดหมู่โปรไฟล์และบัญชี">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={profileTab === 'general'}
+                    className={`sa-profile-tab ${profileTab === 'general' ? 'active' : ''}`}
+                    onClick={() => setProfileTab('general')}
+                  >
+                    <UserCircle2 size={15} /> ข้อมูลส่วนตัว
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={profileTab === 'security'}
+                    className={`sa-profile-tab ${profileTab === 'security' ? 'active' : ''}`}
+                    onClick={() => setProfileTab('security')}
+                  >
+                    <ShieldCheck size={15} /> เปลี่ยนรหัสผ่าน
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={profileTab === 'cancel'}
+                    className={`sa-profile-tab danger ${profileTab === 'cancel' ? 'active' : ''}`}
+                    onClick={() => setProfileTab('cancel')}
+                  >
+                    <Trash2 size={15} /> ยกเลิกสมาชิก
+                  </button>
+                </div>
+
+                {/* Tab 1: Profile & Company Info */}
+                {profileTab === 'general' && (
                 <form
                   className="sa-profile-card"
                   onSubmit={async (e) => {
@@ -1790,8 +1993,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     </button>
                   </div>
                 </form>
+                )}
 
-                {/* Card 2: Change Password */}
+                {/* Tab 2: Change Password & Security */}
+                {profileTab === 'security' && (
                 <form
                   className="sa-profile-card"
                   onSubmit={async (e) => {
@@ -1828,8 +2033,15 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   <div className="sa-profile-head">
                     <div>
                       <h3>เปลี่ยนรหัสผ่าน</h3>
-                      <p>เมื่อเปลี่ยนรหัสผ่าน อุปกรณ์อื่นที่ล็อกอินค้างไว้ทั้งหมดจะถูกออกจากระบบทันที เพื่อความปลอดภัย (scrypt-32k + SHA3-512)</p>
+                      <p>เมื่อเปลี่ยนรหัสผ่าน อุปกรณ์อื่นที่ล็อกอินค้างไว้ทั้งหมดจะถูกออกจากระบบทันที เพื่อความปลอดภัย</p>
                     </div>
+                  </div>
+
+                  <div className="sa-security-note">
+                    <ShieldCheck size={15} style={{ flexShrink: 0 }} />
+                    <span>
+                      เซสชันปลอดภัยระดับ Post-Quantum: <strong>Remember Me 30 วัน</strong> · ตรวจสอบสิทธิ์ทุกครั้งที่เปิดแอป · เข้ารหัสรหัสผ่าน <strong>scrypt-32k + SHA3-512</strong>
+                    </span>
                   </div>
 
                   <div className="sa-field">
@@ -1919,8 +2131,10 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     </button>
                   </div>
                 </form>
+                )}
 
-                {/* Card 3: Cancel Membership (10-Day Backup Retention) */}
+                {/* Tab 3: Cancel Membership (10-Day Backup Retention) */}
+                {profileTab === 'cancel' && (
                 <form
                   className="sa-profile-card danger"
                   onSubmit={async (e) => {
@@ -2021,6 +2235,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                     </button>
                   </div>
                 </form>
+                )}
               </div>
             )}
           </section>
