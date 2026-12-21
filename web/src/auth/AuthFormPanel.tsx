@@ -20,6 +20,7 @@ import './auth.css';
 interface AuthFormPanelProps {
   initialTab?: 'login' | 'register';
   preselectedPlan?: string;
+  sessionNotice?: string | null;
   onTabChange?: (tab: 'login' | 'register') => void;
   onAuthenticated: (session: StudioSession) => void;
 }
@@ -98,6 +99,7 @@ const PROVIDER_META: Record<OAuthProviderId, { label: string; color: string }> =
 export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   initialTab = 'login',
   preselectedPlan,
+  sessionNotice = null,
   onTabChange,
   onAuthenticated,
 }) => {
@@ -113,6 +115,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [resetMode, setResetMode] = useState<'none' | 'request' | 'verify'>('none');
@@ -157,7 +160,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
     setBusy(true);
     try {
       if (tab === 'login') {
-        onAuthenticated(await loginStudioAccount({ email, password }));
+        onAuthenticated(await loginStudioAccount({ email, password, rememberMe }));
       } else {
         onAuthenticated(
           await registerStudioAccount({
@@ -165,6 +168,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
             companyName: companyName || fullName,
             email,
             password,
+            rememberMe: true,
           }),
         );
       }
@@ -614,6 +618,12 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
 
   return (
     <>
+      {sessionNotice && (
+        <div className="sa-notice-banner" role="alert">
+          <span>{sessionNotice}</span>
+        </div>
+      )}
+
       {preselectedPlan && preselectedPlan !== 'FREE' && tab === 'register' && (
         <div className="sa-info">
           คุณเลือกแพ็กเกจ <strong>{preselectedPlan}</strong> — เริ่มสมัครฟรีได้ทันทีแล้วกดขออัปเกรดเป็น{' '}
@@ -810,6 +820,18 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
               </button>
             </div>
           </div>
+        )}
+
+        {tab === 'login' && (
+          <label className="sa-remember-row" htmlFor="sa-remember-me">
+            <input
+              id="sa-remember-me"
+              type="checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
+            />
+            <span>จำการเข้าสู่ระบบไว้บนเครื่องนี้ (เปิดครั้งถัดไปเข้า Studio ทันที)</span>
+          </label>
         )}
 
         {successMsg && <div className="sa-success">{successMsg}</div>}

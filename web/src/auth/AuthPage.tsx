@@ -10,6 +10,7 @@ import './auth.css';
 interface AuthPageProps {
   initialTab?: 'login' | 'register';
   preselectedPlan?: string;
+  sessionNotice?: string | null;
   onBack: () => void;
   onAuthenticated: (session: StudioSession) => void;
 }
@@ -17,6 +18,7 @@ interface AuthPageProps {
 export const AuthPage: React.FC<AuthPageProps> = ({
   initialTab = 'login',
   preselectedPlan,
+  sessionNotice = null,
   onBack,
   onAuthenticated,
 }) => {
@@ -119,6 +121,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           <AuthFormPanel
             initialTab={initialTab}
             preselectedPlan={preselectedPlan}
+            sessionNotice={sessionNotice}
             onTabChange={setActiveTab}
             onAuthenticated={onAuthenticated}
           />

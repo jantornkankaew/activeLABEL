@@ -845,12 +845,18 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (method === 'GET' && pathname === '/api/v2/studio/me') {
-      const auth = studioAuth.authenticate(req.headers.authorization);
-      if (!auth) {
-        sendJson(res, 401, { ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+      const auth = studioAuth.authenticateDetailed(req.headers.authorization);
+      if (!auth.ok) {
+        sendJson(res, auth.status, { ok: false, code: auth.code, error: auth.error });
         return;
       }
-      sendJson(res, 200, { ok: true, user: auth.user, org: auth.org, entitlements: auth.entitlements });
+      sendJson(res, 200, {
+        ok: true,
+        user: auth.user,
+        org: auth.org,
+        entitlements: auth.entitlements,
+        expiresAt: auth.expiresAt,
+      });
       return;
     }
 

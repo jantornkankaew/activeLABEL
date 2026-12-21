@@ -1,7 +1,8 @@
 import { getTelemetrySettings, saveTelemetrySettings } from '../telemetry';
 import type { LabelDocument } from '../types';
 
-const SESSION_KEY = 'activelabel.studio.session.v1';
+export const STUDIO_SESSION_KEY = 'activelabel.studio.session.v1';
+const SESSION_KEY = STUDIO_SESSION_KEY;
 
 export type StudioFeatureKey =
   | 'batchPrint'
@@ -93,6 +94,8 @@ export interface StudioSession {
   entitlements: StudioEntitlements;
   provider?: OAuthProviderId | 'password';
   localOnly?: boolean;
+  rememberMe?: boolean;
+  expiresAt?: number;
 }
 
 export interface CloudLabelRecord {
@@ -200,7 +203,7 @@ function apiBase(): string {
 
 export function loadStudioSession(): StudioSession | null {
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
+    const raw = localStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StudioSession;
     if (!parsed || (parsed.mode !== 'account' && parsed.mode !== 'guest')) return null;
@@ -217,8 +220,13 @@ export function saveStudioSession(session: StudioSession | null): void {
   try {
     if (!session) {
       localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
+    } else if (session.rememberMe === false) {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      localStorage.removeItem(SESSION_KEY);
     } else {
       localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      sessionStorage.removeItem(SESSION_KEY);
     }
   } catch {
     // ignore storage errors
@@ -303,16 +311,19 @@ export async function registerStudioAccount(payload: {
   phone?: string;
   restoreData?: boolean;
   discardBackup?: boolean;
+  rememberMe?: boolean;
 }): Promise<StudioSession & { restored?: boolean; restoredLabelsCount?: number }> {
+  const rememberMe = payload.rememberMe !== false;
   const res = await studioFetch<{
     ok: true;
     restored?: boolean;
     restoredLabelsCount?: number;
     token: string;
+    expiresAt?: number;
     user: StudioUser;
     org: StudioOrg;
     entitlements: StudioEntitlements;
-  }>('/api/v2/studio/register', { method: 'POST', body: payload });
+  }>('/api/v2/studio/register', { method: 'POST', body: { ...payload, rememberMe } });
 
   if (res.org.customerId) {
     saveTelemetrySettings({
@@ -327,6 +338,8 @@ export async function registerStudioAccount(payload: {
     org: res.org,
     entitlements: res.entitlements,
     localOnly: false,
+    rememberMe,
+    expiresAt: res.expiresAt,
   };
   saveStudioSession(session);
   return { ...session, restored: res.restored, restoredLabelsCount: res.restoredLabelsCount };
@@ -431,14 +444,17 @@ export async function cancelStudioMembership(
 export async function loginStudioAccount(payload: {
   email: string;
   password: string;
+  rememberMe?: boolean;
 }): Promise<StudioSession> {
+  const rememberMe = payload.rememberMe !== false;
   const res = await studioFetch<{
     ok: true;
     token: string;
+    expiresAt?: number;
     user: StudioUser;
     org: StudioOrg;
     entitlements: StudioEntitlements;
-  }>('/api/v2/studio/login', { method: 'POST', body: payload });
+  }>('/api/v2/studio/login', { method: 'POST', body: { ...payload, rememberMe } });
 
   if (res.org.customerId) {
     saveTelemetrySettings({
@@ -453,6 +469,8 @@ export async function loginStudioAccount(payload: {
     org: res.org,
     entitlements: res.entitlements,
     localOnly: false,
+    rememberMe,
+    expiresAt: res.expiresAt,
   };
   saveStudioSession(session);
   return session;
@@ -477,24 +495,31 @@ export async function refreshStudioSession(session: StudioSession): Promise<Stud
       user: StudioUser;
       org: StudioOrg;
       entitlements: StudioEntitlements;
+      expiresAt?: number;
     }>('/api/v2/studio/me', { token: session.token });
     const updated: StudioSession = {
       ...session,
       user: res.user,
       org: res.org,
       entitlements: res.entitlements,
+      expiresAt: res.expiresAt ?? session.expiresAt,
       localOnly: false,
     };
     saveStudioSession(updated);
     return updated;
   } catch (err) {
     const e = err as StudioApiError;
-    if (e.status === 401) {
+    if (e.status === 401 || e.status === 403) {
       saveStudioSession(null);
       throw err;
     }
-    // Graceful local continuity if central server is temporarily unreachable
-    return { ...session, localOnly: true };
+    const nowSec = Math.floor(Date.now() / 1000);
+    const graceUntil = session.entitlements?.graceUntil || 0;
+    if (e.status === undefined && graceUntil > nowSec) {
+      return { ...session, localOnly: true };
+    }
+    saveStudioSession(null);
+    throw err;
   }
 }
 

@@ -193,3 +193,93 @@ test('register with discardBackup permanently purges old data and creates fresh 
   const freshAuth = studio.authenticate(`Bearer ${fresh.token}`);
   assert.equal(studio.listLabels(freshAuth).length, 0);
 });
+
+test('rememberMe TTL (30d vs 12h), sliding renewal, and authenticateDetailed rejection codes', () => {
+  const { db, studio } = setup();
+  const now = Math.floor(Date.now() / 1000);
+
+  const reg = studio.register({
+    email: 'remember@pack.co.th',
+    password: 'Password123',
+    fullName: 'Rem User',
+    companyName: 'Rem Co',
+    rememberMe: true,
+  });
+  assert.ok(reg.expiresAt >= now + 29 * 86400, 'rememberMe=true should issue ~30d session');
+
+  const shortLogin = studio.login({
+    email: 'remember@pack.co.th',
+    password: 'Password123',
+    rememberMe: false,
+  });
+  assert.ok(shortLogin.expiresAt <= now + 13 * 3600, 'rememberMe=false should issue ~12h session');
+  assert.ok(shortLogin.expiresAt >= now + 11 * 3600);
+
+  // Missing header
+  const missing = studio.authenticateDetailed('');
+  assert.equal(missing.ok, false);
+  assert.equal(missing.status, 401);
+  assert.equal(missing.code, 'SESSION_MISSING');
+
+  // Unknown / revoked token
+  const revoked = studio.authenticateDetailed('Bearer deadbeefdeadbeef');
+  assert.equal(revoked.ok, false);
+  assert.equal(revoked.status, 401);
+  assert.equal(revoked.code, 'SESSION_REVOKED');
+
+  // Sliding renewal for remembered session when remaining < 20 days
+  const oldExpiry = now + 10 * 86400;
+  const oldCreated = oldExpiry - 30 * 86400;
+  db.sqlite
+    .prepare('UPDATE studio_sessions SET created_at = ?, expires_at = ? WHERE user_id = ? AND expires_at > ?')
+    .run(oldCreated, oldExpiry, reg.user.id, now + 86400);
+
+  const renewed = studio.authenticateDetailed(`Bearer ${reg.token}`);
+  assert.equal(renewed.ok, true);
+  assert.ok(renewed.expiresAt >= now + 29 * 86400, 'remembered session should slide forward to ~30d');
+
+  // Expired session
+  db.sqlite
+    .prepare('UPDATE studio_sessions SET expires_at = ? WHERE user_id = ? AND expires_at < ?')
+    .run(now - 60, reg.user.id, now + 86400);
+  const expired = studio.authenticateDetailed(`Bearer ${shortLogin.token}`);
+  assert.equal(expired.ok, false);
+  assert.equal(expired.status, 401);
+  assert.equal(expired.code, 'SESSION_EXPIRED');
+
+  // Admin suspending user immediately revokes sessions
+  const login2 = studio.login({ email: 'remember@pack.co.th', password: 'Password123', rememberMe: true });
+  assert.equal(studio.authenticateDetailed(`Bearer ${login2.token}`).ok, true);
+  studio.updateUserStatus(reg.user.id, { status: 'SUSPENDED' });
+  const afterUserLock = studio.authenticateDetailed(`Bearer ${login2.token}`);
+  assert.equal(afterUserLock.ok, false);
+  assert.equal(afterUserLock.status, 401);
+  assert.equal(afterUserLock.code, 'SESSION_REVOKED');
+
+  // Direct PENDING_DELETE status returns 403 ACCOUNT_CANCELLED & deletes session
+  studio.updateUserStatus(reg.user.id, { status: 'ACTIVE' });
+  const login3 = studio.login({ email: 'remember@pack.co.th', password: 'Password123', rememberMe: true });
+  db.sqlite.prepare("UPDATE studio_users SET status = 'PENDING_DELETE' WHERE id = ?").run(reg.user.id);
+  const cancelledCheck = studio.authenticateDetailed(`Bearer ${login3.token}`);
+  assert.equal(cancelledCheck.ok, false);
+  assert.equal(cancelledCheck.status, 403);
+  assert.equal(cancelledCheck.code, 'ACCOUNT_CANCELLED');
+
+  // Direct SUSPENDED status (without deleting session first) returns 403 ACCOUNT_SUSPENDED
+  db.sqlite.prepare("UPDATE studio_users SET status = 'ACTIVE' WHERE id = ?").run(reg.user.id);
+  const login4 = studio.login({ email: 'remember@pack.co.th', password: 'Password123', rememberMe: true });
+  db.sqlite.prepare("UPDATE studio_orgs SET status = 'SUSPENDED' WHERE id = ?").run(reg.org.id);
+  const orgLockedCheck = studio.authenticateDetailed(`Bearer ${login4.token}`);
+  assert.equal(orgLockedCheck.ok, false);
+  assert.equal(orgLockedCheck.status, 403);
+  assert.equal(orgLockedCheck.code, 'ACCOUNT_SUSPENDED');
+
+  // Admin suspending org via updateOrgSubscription immediately revokes active sessions
+  studio.updateOrgSubscription(reg.org.id, { status: 'ACTIVE' });
+  const login5 = studio.login({ email: 'remember@pack.co.th', password: 'Password123', rememberMe: true });
+  studio.updateOrgSubscription(reg.org.id, { status: 'SUSPENDED' });
+  const afterOrgSuspend = studio.authenticateDetailed(`Bearer ${login5.token}`);
+  assert.equal(afterOrgSuspend.ok, false);
+  assert.equal(afterOrgSuspend.status, 401);
+  assert.equal(afterOrgSuspend.code, 'SESSION_REVOKED');
+});

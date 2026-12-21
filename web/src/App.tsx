@@ -83,6 +83,7 @@ import { AuthPage } from './auth/AuthPage';
 import { UpgradeModal } from './auth/UpgradeModal';
 import { LandingPage } from './landing/LandingPage';
 import {
+  STUDIO_SESSION_KEY,
   createGuestSession,
   deleteCloudLabel,
   hasStudioFeature,
@@ -179,6 +180,12 @@ export const App: React.FC = () => {
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [showSaveModal, setShowSaveModal] = useState(false);
   const [studioSession, setStudioSession] = useState<StudioSession | null>(() => loadStudioSession());
+  const [sessionVerifying, setSessionVerifying] = useState<boolean>(() => {
+    const cached = loadStudioSession();
+    return Boolean(cached && cached.mode === 'account' && cached.token);
+  });
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const lastVerifyAtRef = useRef<number>(0);
   const [unauthView, setUnauthView] = useState<'landing' | 'auth'>('landing');
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [authModalTab, setAuthModalTab] = useState<'login' | 'register'>('login');
@@ -269,12 +276,15 @@ export const App: React.FC = () => {
       .catch((e) => setErrorBanner(String(e)));
     getAiStatus().then(setAiStatus).catch(() => {});
 
-    // Silently refresh Studio account session & pull cloud labels when signed in
+    // Strict server-side session verification on every app launch (zero flash of Studio if revoked/cancelled/locked)
     const cached = loadStudioSession();
     if (cached && cached.mode === 'account' && cached.token) {
+      lastVerifyAtRef.current = Date.now();
       refreshStudioSession(cached)
         .then(async (nextSession) => {
           setStudioSession(nextSession);
+          setAuthNotice(null);
+          setSessionVerifying(false);
           if (!nextSession.localOnly) {
             try {
               const { labels, entitlements } = await listCloudLabels(nextSession);
@@ -298,20 +308,91 @@ export const App: React.FC = () => {
                 });
               }
             } catch {
-              // ignore transient sync errors
+              // ignore transient label sync errors
             }
           }
         })
-        .catch(() => {
+        .catch((err) => {
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : 'เซสชันหมดอายุหรือถูกยกเลิก กรุณาเข้าสู่ระบบใหม่';
           setStudioSession(null);
-          setShowAuthModal(true);
+          setShowStartScreen(true);
+          setShowAuthModal(false);
+          setAuthNotice(msg);
+          setAuthModalTab('login');
+          setUnauthView('auth');
+          setSessionVerifying(false);
         });
+    } else {
+      setSessionVerifying(false);
     }
+  }, []);
+
+  // Live re-validation on tab visibility, focus, reconnect, and every 5 minutes + cross-tab logout sync
+  useEffect(() => {
+    const forceLogout = (message: string) => {
+      setStudioSession(null);
+      setShowStartScreen(true);
+      setShowAuthModal(false);
+      setAuthNotice(message);
+      setAuthModalTab('login');
+      setUnauthView('auth');
+    };
+
+    const verifyActiveSession = (force = false) => {
+      const current = loadStudioSession();
+      if (!current || current.mode !== 'account' || !current.token) return;
+      const now = Date.now();
+      if (!force && now - lastVerifyAtRef.current < 15_000) return;
+      lastVerifyAtRef.current = now;
+      refreshStudioSession(current)
+        .then((nextSession) => {
+          setStudioSession(nextSession);
+        })
+        .catch((err) => {
+          const e = err as StudioApiError;
+          forceLogout(
+            e.message || 'เซสชันของคุณถูกยกเลิกหรือบัญชีถูกระงับ กรุณาเข้าสู่ระบบใหม่',
+          );
+        });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') verifyActiveSession(false);
+    };
+    const onFocus = () => verifyActiveSession(false);
+    const onOnline = () => verifyActiveSession(true);
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STUDIO_SESSION_KEY && !e.newValue) {
+        setStudioSession(null);
+        setShowStartScreen(true);
+        setShowAuthModal(false);
+        setUnauthView('landing');
+      }
+    };
+
+    const interval = window.setInterval(() => verifyActiveSession(true), 5 * 60 * 1000);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   const syncAfterAuth = async (session: StudioSession) => {
     setStudioSession(session);
+    setAuthNotice(null);
+    setSessionVerifying(false);
     setShowAuthModal(false);
+    lastVerifyAtRef.current = Date.now();
     if (session.mode === 'account' && session.token) {
       try {
         const { labels, entitlements } = await listCloudLabels(session);
@@ -620,6 +701,18 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  if (sessionVerifying) {
+    return (
+      <div className="sa-verify-screen" role="status" aria-live="polite">
+        <BrandLogo />
+        <div className="sa-verify-spinner" aria-hidden="true" />
+        <span style={{ fontSize: 13.5, fontWeight: 500, color: '#475569' }}>
+          กำลังตรวจสอบสถานะบัญชี...
+        </span>
+      </div>
+    );
+  }
+
   if (!studioSession) {
     if (unauthView === 'auth') {
       return (
@@ -627,8 +720,13 @@ export const App: React.FC = () => {
           <AuthPage
             initialTab={authModalTab}
             preselectedPlan={authPreselectedPlan}
-            onBack={() => runSmoothTransition(() => setUnauthView('landing'), 'back')}
+            sessionNotice={authNotice}
+            onBack={() => {
+              setAuthNotice(null);
+              runSmoothTransition(() => setUnauthView('landing'), 'back');
+            }}
             onAuthenticated={(sess) => {
+              setAuthNotice(null);
               setShowStartScreen(true);
               setUnauthView('landing');
               void syncAfterAuth(sess);
