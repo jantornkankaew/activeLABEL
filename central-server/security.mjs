@@ -1,7 +1,62 @@
 import crypto from 'node:crypto';
 
-export function sha256Hex(value) {
-  return crypto.createHash('sha256').update(String(value)).digest('hex');
+/**
+ * Quantum-resistant 512-bit hash (NIST FIPS 202 SHA3-512 Keccak sponge).
+ * Provides 256-bit post-quantum preimage resistance against Grover's algorithm
+ * and immunity to length-extension attacks.
+ */
+export function pqHashHex(value) {
+  return crypto.createHash('sha3-512').update(String(value)).digest('hex');
+}
+
+const PQ_SCRYPT_OPTS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+/**
+ * Post-Quantum digital signature helper using NIST FIPS 204 ML-DSA-65 (CRYSTALS-Dilithium)
+ * when supported by the runtime OpenSSL, with automatic fallback to keyed HMAC-SHA3-512.
+ */
+export function createPqSigner() {
+  function canonicalize(obj) {
+    return JSON.stringify(obj, Object.keys(obj).sort());
+  }
+
+  try {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ml-dsa-65');
+    return {
+      alg: 'ML-DSA-65 (FIPS 204)',
+      signPayload(obj) {
+        const msg = Buffer.from(canonicalize(obj), 'utf8');
+        return crypto.sign(null, msg, privateKey).toString('base64');
+      },
+      verifyPayload(obj, sigBase64) {
+        try {
+          const msg = Buffer.from(canonicalize(obj), 'utf8');
+          const sig = Buffer.from(String(sigBase64 || ''), 'base64');
+          return crypto.verify(null, msg, publicKey, sig);
+        } catch {
+          return false;
+        }
+      },
+    };
+  } catch {
+    const macKey = crypto.randomBytes(64);
+    return {
+      alg: 'HMAC-SHA3-512',
+      signPayload(obj) {
+        return crypto.createHmac('sha3-512', macKey).update(canonicalize(obj)).digest('base64');
+      },
+      verifyPayload(obj, sigBase64) {
+        try {
+          const expected = crypto.createHmac('sha3-512', macKey).update(canonicalize(obj)).digest();
+          const got = Buffer.from(String(sigBase64 || ''), 'base64');
+          if (expected.length !== got.length) return false;
+          return crypto.timingSafeEqual(expected, got);
+        } catch {
+          return false;
+        }
+      },
+    };
+  }
 }
 
 export function safeEqualHex(a, b) {
@@ -207,21 +262,21 @@ export function createAdminAuth(db) {
     console.warn('[SECURITY WARNING] ERP_ADMIN_PASSWORD is not set in production! Using temporary default — set ERP_ADMIN_PASSWORD immediately.');
   }
 
-  // Hash once in memory with random salt for constant-time verification
-  const salt = crypto.randomBytes(16).toString('hex');
-  const expectedHash = crypto.scryptSync(adminPassword, salt, 64);
+  // Hash once in memory with 256-bit random salt and hardened scrypt (512-bit output)
+  const salt = crypto.randomBytes(32).toString('hex');
+  const expectedHash = crypto.scryptSync(adminPassword, salt, 64, PQ_SCRYPT_OPTS);
 
   function verifyCredentials(email, password) {
     const cleanEmail = String(email || '').trim().toLowerCase();
-    const derived = crypto.scryptSync(String(password || ''), salt, 64);
+    const derived = crypto.scryptSync(String(password || ''), salt, 64, PQ_SCRYPT_OPTS);
     const passOk = derived.length === expectedHash.length && crypto.timingSafeEqual(derived, expectedHash);
     const emailOk = cleanEmail === adminEmail;
     return emailOk && passOk;
   }
 
   function createSession(ip = '') {
-    const rawToken = crypto.randomBytes(32).toString('hex');
-    const tokenHash = sha256Hex(rawToken);
+    const rawToken = crypto.randomBytes(64).toString('hex'); // 512-bit entropy
+    const tokenHash = pqHashHex(rawToken);
     const ts = Math.floor(Date.now() / 1000);
     db.sqlite
       .prepare('INSERT INTO admin_sessions (token_hash, admin_email, ip, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -241,7 +296,7 @@ export function createAdminAuth(db) {
   function authenticate(req) {
     const rawToken = extractToken(req);
     if (!rawToken) return null;
-    const tokenHash = sha256Hex(rawToken);
+    const tokenHash = pqHashHex(rawToken);
     const row = db.plain(
       db.sqlite.prepare('SELECT * FROM admin_sessions WHERE token_hash = ?').get(tokenHash),
     );
@@ -257,7 +312,7 @@ export function createAdminAuth(db) {
   function logout(req) {
     const rawToken = extractToken(req);
     if (rawToken) {
-      db.sqlite.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(sha256Hex(rawToken));
+      db.sqlite.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(pqHashHex(rawToken));
     }
   }
 

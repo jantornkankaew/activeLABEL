@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { sha256Hex, safeEqualHex, logSecurityEvent } from './security.mjs';
+import { pqHashHex, createPqSigner, safeEqualHex, logSecurityEvent } from './security.mjs';
 
 const FEATURE_KEYS = [
   'batchPrint',
@@ -25,15 +25,27 @@ function httpError(message, status = 400, code = 'BAD_REQUEST', extra = {}) {
   return err;
 }
 
+const PQ_SCRYPT_OPTS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
 function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${hash}`;
+  const salt = crypto.randomBytes(32).toString('hex');
+  const hash = crypto.scryptSync(String(password), salt, 64, PQ_SCRYPT_OPTS).toString('hex');
+  return `scrypt32k:${salt}:${hash}`;
 }
 
 function verifyPassword(password, stored) {
   if (!stored || !stored.includes(':')) return false;
-  const [salt, keyHex] = stored.split(':');
+  const parts = stored.split(':');
+  if (parts.length === 3 && parts[0] === 'scrypt32k') {
+    const [, salt, keyHex] = parts;
+    if (!salt || !keyHex) return false;
+    const derived = crypto.scryptSync(String(password), salt, 64, PQ_SCRYPT_OPTS);
+    const expected = Buffer.from(keyHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+  // Backward-compatible legacy scrypt verification
+  const [salt, keyHex] = parts;
   if (!salt || !keyHex) return false;
   const derived = crypto.scryptSync(String(password), salt, 64);
   const expected = Buffer.from(keyHex, 'hex');
@@ -136,8 +148,8 @@ function validateStrongPassword(password) {
 }
 
 function createSession(tokenTarget, sqlite, userId, orgId) {
-  const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = sha256Hex(rawToken);
+  const rawToken = crypto.randomBytes(64).toString('hex'); // 512-bit entropy
+  const tokenHash = pqHashHex(rawToken);
   const ts = nowSec();
   sqlite
     .prepare('INSERT INTO studio_sessions (token, user_id, org_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -147,6 +159,36 @@ function createSession(tokenTarget, sqlite, userId, orgId) {
 
 export function createStudioAuthService(db, engine, { seed = false } = {}) {
   const { sqlite, tx, plain, plainAll } = db;
+  const pqSigner = createPqSigner();
+
+  function buildSignableEntitlement(ent) {
+    return {
+      planCode: ent.planCode,
+      maxLabels: ent.maxLabels,
+      maxUsers: ent.maxUsers,
+      status: ent.status,
+      syncedAt: ent.syncedAt,
+      graceUntil: ent.graceUntil,
+      batchPrint: Boolean(ent.features?.batchPrint),
+      aiDesigner: Boolean(ent.features?.aiDesigner),
+      rfidEncode: Boolean(ent.features?.rfidEncode),
+      companyTemplates: Boolean(ent.features?.companyTemplates),
+    };
+  }
+
+  function verifyEntitlementSignature(entitlements) {
+    if (!entitlements?.pqSignature?.sig) return false;
+    return pqSigner.verifyPayload(buildSignableEntitlement(entitlements), entitlements.pqSignature.sig);
+  }
+
+  function getCryptoProfile() {
+    return {
+      hash: 'SHA3-512 (FIPS 202)',
+      kdf: 'scrypt-32k (256-bit salt, 512-bit key)',
+      tokenBits: 512,
+      signature: pqSigner.alg,
+    };
+  }
 
   function computeEntitlements(orgId) {
     const org = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId));
@@ -174,7 +216,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     const remainingLabels = maxLabels === -1 ? -1 : Math.max(0, maxLabels - usedLabels);
     const ts = nowSec();
 
-    return {
+    const ent = {
       planCode: plan.code,
       planName: plan.name,
       priceThb: Number(plan.price_thb || 0),
@@ -189,6 +231,11 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
       syncedAt: ts,
       graceUntil: ts + GRACE_TTL_SEC,
     };
+    ent.pqSignature = {
+      alg: pqSigner.alg,
+      sig: pqSigner.signPayload(buildSignableEntitlement(ent)),
+    };
+    return ent;
   }
 
   function createSessionRow(userId, orgId) {
@@ -343,7 +390,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     const token = match[1].trim();
     if (!token) return null;
 
-    const tokenHash = sha256Hex(token);
+    const tokenHash = pqHashHex(token);
     const sess = plain(sqlite.prepare('SELECT * FROM studio_sessions WHERE token = ?').get(tokenHash));
     if (!sess) return null;
     if (Number(sess.expires_at) < nowSec()) {
@@ -367,7 +414,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
 
   function logout(token) {
     if (token) {
-      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(sha256Hex(token));
+      sqlite.prepare('DELETE FROM studio_sessions WHERE token = ?').run(pqHashHex(token));
     }
     return { ok: true };
   }
@@ -634,7 +681,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
           `INSERT INTO studio_password_resets (id, user_id, email, code_hash, attempts, expires_at, created_at)
            VALUES (?, ?, ?, ?, 0, ?, ?)`,
         )
-        .run(`RST-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, userRow.id, userRow.email, sha256Hex(code), expiresAt, ts);
+        .run(`RST-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, userRow.id, userRow.email, pqHashHex(code), expiresAt, ts);
     });
     logSecurityEvent(db, 'PASSWORD_RESET_ISSUED', userRow.email, ip, '6-digit OTP issued (15m TTL)');
     return { code, expiresAt };
@@ -694,7 +741,7 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
       throw httpError('Too many invalid attempts. Please request a new reset code.', 429, 'CODE_LOCKED');
     }
 
-    const ok = safeEqualHex(sha256Hex(cleanCode), rec.code_hash);
+    const ok = safeEqualHex(pqHashHex(cleanCode), rec.code_hash);
     if (!ok) {
       sqlite.prepare('UPDATE studio_password_resets SET attempts = attempts + 1 WHERE id = ?').run(rec.id);
       logSecurityEvent(db, 'PASSWORD_RESET_FAIL', cleanEmail, ip, `Attempt ${Number(rec.attempts) + 1}`);
@@ -874,6 +921,8 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     requestPasswordReset,
     resetPassword,
     adminIssueResetCode,
+    verifyEntitlementSignature,
+    getCryptoProfile,
     FEATURE_KEYS,
   };
 }

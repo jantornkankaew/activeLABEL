@@ -331,6 +331,7 @@ const server = http.createServer(async (req, res) => {
         dbPath: path.basename(DB_PATH),
         mode: cfg.mode,
         glBalanced: tb.isBalanced,
+        crypto: studioAuth.getCryptoProfile(),
         time: new Date().toISOString(),
       });
       return;
