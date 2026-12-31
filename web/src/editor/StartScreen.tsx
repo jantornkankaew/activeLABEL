@@ -3,7 +3,6 @@ import {
   Activity,
   Boxes,
   Calculator,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -85,13 +84,16 @@ export interface RecentJobEntry {
   doc: LabelDocument;
 }
 
-export function dedupeRecentJobs(list: RecentJobEntry[]): RecentJobEntry[] {
+export const DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function dedupeRecentJobs(list: RecentJobEntry[], now = Date.now()): RecentJobEntry[] {
   const seenIds = new Set<string>();
   const seenFiles = new Set<string>();
   const sorted = [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const out: RecentJobEntry[] = [];
   for (const entry of sorted) {
     if (!entry || !entry.doc) continue;
+    if (entry.isDraft && now - (entry.updatedAt || 0) > DRAFT_RETENTION_MS) continue;
     const fileKey = `${(entry.doc.title || '').trim().toLowerCase()}::${entry.doc.width}x${entry.doc.height}`;
     if (seenIds.has(entry.id) || seenFiles.has(fileKey)) continue;
     seenIds.add(entry.id);
@@ -435,6 +437,34 @@ export const StartScreen: React.FC<StartScreenProps> = ({
   }, [studioSession?.user?.fullName, studioSession?.org?.name, studioSession?.user?.phone]);
   const [industry, setIndustry] = useState<IndustryCategory>('All');
   const [query, setQuery] = useState('');
+  const [newLabelModalOpen, setNewLabelModalOpen] = useState(false);
+  const [modalIndustry, setModalIndustry] = useState<IndustryCategory>('All');
+  const [modalQuery, setModalQuery] = useState('');
+  const [blankWidthMm, setBlankWidthMm] = useState(50);
+  const [blankHeightMm, setBlankHeightMm] = useState(30);
+
+  useEffect(() => {
+    if (!newLabelModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNewLabelModalOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [newLabelModalOpen]);
+
+  const modalFilteredTemplates = useMemo(() => {
+    const q = modalQuery.trim().toLowerCase();
+    return INDUSTRY_TEMPLATES.filter((t) => {
+      const catOk = modalIndustry === 'All' || t.industry === modalIndustry;
+      const qOk =
+        !q ||
+        t.doc.title.toLowerCase().includes(q) ||
+        t.industry.toLowerCase().includes(q) ||
+        t.useCase.toLowerCase().includes(q) ||
+        t.sizeLabel.toLowerCase().includes(q);
+      return catOk && qOk;
+    });
+  }, [modalIndustry, modalQuery]);
   const [quickCopies, setQuickCopies] = useState<number>(() => insights.preferredCopies);
   const [selectedPrinter, setSelectedPrinter] = useState<string>(
     () => insights.topPrinter ?? 'Zebra ZD421 (203 DPI · ZPL II)',
@@ -795,90 +825,24 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             {!sidebarCollapsed && <span className="start-nav-text">Open Local File...</span>}
           </button>
           {navBtn('cloud', 'Cloud Drive', <Cloud size={16} />)}
-        </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,.activelable,application/json"
-          style={{ display: 'none' }}
-          onChange={handleLocalFileChange}
-        />
-      </aside>
-
-      <main className="start-main">
-        <div className="start-topbar">
-          <div>
-            <h1>
-              {nav === 'overview' && (
-                <>
-                  <span>Workspace</span>
-                  <span style={{ color: '#008cd2' }}>Overview</span>
-                </>
-              )}
-              {nav === 'templates' && 'Industry Label Templates'}
-              {nav === 'print' && 'Print Center (Local Print Queue)'}
-              {nav === 'rfid' && 'RFID Center (RAIN UHF / GS1 TDS)'}
-              {nav === 'usage' && 'Usage Analytics & Cost / ROI'}
-              {nav === 'supplies' && 'My Supplies & Reorder Forecast'}
-              {nav === 'printers' && 'My Printers & Maintenance'}
-              {nav === 'marketplace' && 'Open B2B Supply Marketplace'}
-              {nav === 'rfq' && 'Customer-Reviewed RFQ & Orders'}
-              {nav === 'cloud' && 'Cloud Drive'}
-            </h1>
-            <p className="start-subtitle">
-              Free, unlimited barcode &amp; RFID label studio — your data stays yours.
-            </p>
-          </div>
-          <div className="start-actions-row">
-            <div className="start-search">
-              <Search size={15} color="#64748b" />
-              <input
-                type="text"
-                placeholder="Search templates, sizes, recent..."
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={() =>
-                guardNewLabel(() =>
-                  onOpenDocument(
-                    { ...structuredClone(BLANK_DOC), id: `doc-${Date.now()}` },
-                    studioSession?.mode === 'account' ? 'cloud' : 'local',
-                    { fromTemplate: true },
-                  ),
-                )
-              }
-            >
-              <FilePlus2 size={15} /> New Blank
-            </button>
-
+          <div className="start-sidebar-dock">
             <div className="sa-profile-anchor" ref={profileMenuRef}>
               {studioSession?.mode === 'account' && studioSession.user ? (
                 <>
                   <button
                     type="button"
-                    className="sa-topbar-profile"
+                    className="sa-dock-icon-btn sa-dock-profile"
                     aria-haspopup="menu"
                     aria-expanded={profileMenuOpen}
                     aria-label="เปิดเมนูโปรไฟล์และการตั้งค่า"
+                    title={`${studioSession.user.fullName || studioSession.user.email} · ${ent.planCode}`}
                     onClick={() => setProfileMenuOpen((open) => !open)}
                   >
                     <span className="sa-topbar-avatar">
                       {getUserInitials(studioSession.user.fullName, studioSession.user.email)}
                     </span>
-                    <span className="sa-topbar-name">
-                      {studioSession.user.fullName || studioSession.org?.name}
-                    </span>
-                    <span className={`sa-badge ${ent.planCode === 'FREE' ? 'slate' : ent.planCode === 'PRO' ? 'blue' : 'green'}`}>
-                      {ent.planCode}
-                    </span>
-                    <ChevronDown size={14} color="#64748b" />
                   </button>
-
+  
                   {profileMenuOpen && (
                     <div className="sa-profile-popover" role="menu">
                       <div className="sa-popover-header">
@@ -916,7 +880,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                           )}
                         </div>
                       </div>
-
+  
                       {ent.planCode === 'FREE' && onRequestUpgrade && (
                         <button
                           type="button"
@@ -977,17 +941,18 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 <>
                   <button
                     type="button"
-                    className="sa-topbar-profile"
+                    className="sa-dock-icon-btn sa-dock-profile is-guest"
                     aria-haspopup="menu"
                     aria-expanded={profileMenuOpen}
                     aria-label="เปิดเมนู Local Workspace"
+                    title="Local Workspace"
                     onClick={() => setProfileMenuOpen((open) => !open)}
                   >
-                    <span className="sa-topbar-avatar guest">L</span>
-                    <span className="sa-topbar-name">Local Workspace</span>
-                    <ChevronDown size={14} color="#64748b" />
+                    <span className="sa-topbar-avatar guest">
+                      <UserCircle2 size={18} />
+                    </span>
                   </button>
-
+  
                   {profileMenuOpen && (
                     <div className="sa-profile-popover" role="menu">
                       <div className="sa-popover-header">
@@ -1025,6 +990,86 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 </>
               )}
             </div>
+            <div className="sa-dock-meta">
+              <span className="sa-dock-name">
+                {studioSession?.mode === 'account' && studioSession.user
+                  ? studioSession.user.fullName || studioSession.user.email
+                  : 'Local Workspace'}
+              </span>
+              <span className="sa-dock-sub">
+                {studioSession?.mode === 'account' && studioSession.user
+                  ? `${ent.planName || ent.planCode} Plan`
+                  : 'ใช้งานบนเครื่อง'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="sa-dock-icon-btn"
+              aria-label="การตั้งค่า (Settings)"
+              title="การตั้งค่า (Settings)"
+              aria-expanded={settingsModalOpen}
+              onClick={() => openSettingsModal(settingsTab === 'cancel' ? 'account' : settingsTab)}
+            >
+              <Settings size={18} />
+            </button>
+          </div>
+        </div>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,.activelable,application/json"
+          style={{ display: 'none' }}
+          onChange={handleLocalFileChange}
+        />
+      </aside>
+
+      <main className="start-main">
+        <div className="start-topbar">
+          <div>
+            <h1>
+              {nav === 'overview' && (
+                <>
+                  <span>Workspace</span>
+                  <span style={{ color: '#008cd2' }}>Overview</span>
+                </>
+              )}
+              {nav === 'templates' && 'Industry Label Templates'}
+              {nav === 'print' && 'Print Center (Local Print Queue)'}
+              {nav === 'rfid' && 'RFID Center (RAIN UHF / GS1 TDS)'}
+              {nav === 'usage' && 'Usage Analytics & Cost / ROI'}
+              {nav === 'supplies' && 'My Supplies & Reorder Forecast'}
+              {nav === 'printers' && 'My Printers & Maintenance'}
+              {nav === 'marketplace' && 'Open B2B Supply Marketplace'}
+              {nav === 'rfq' && 'Customer-Reviewed RFQ & Orders'}
+              {nav === 'cloud' && 'Cloud Drive'}
+            </h1>
+            <p className="start-subtitle">
+              Free, unlimited barcode &amp; RFID label studio — your data stays yours.
+            </p>
+          </div>
+          <div className="start-actions-row">
+            <div className="start-search">
+              <Search size={15} color="#64748b" />
+              <input
+                type="text"
+                placeholder="Search templates, sizes, recent..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => {
+                setModalQuery('');
+                setModalIndustry('All');
+                setNewLabelModalOpen(true);
+              }}
+            >
+              <FilePlus2 size={15} /> New Label
+            </button>
+
           </div>
         </div>
 
@@ -1233,7 +1278,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                 )}
               </h2>
               {filteredRecent.length === 0 ? (
-                <div className="empty-state">No matching labels found. Pick a template below or open a local file.</div>
+                <div className="empty-state">No matching labels found. Click New Label to start blank or choose a template.</div>
               ) : (
                 <div
                   className="recent-row"
@@ -1326,164 +1371,103 @@ export const StartScreen: React.FC<StartScreenProps> = ({
         )}
 
         {nav === 'overview' && (
-          <div className="overview-split">
-            <section className="start-section">
-              <h2>
-                <span className="section-title-group">
-                  <span className="section-icon-badge"><Sparkles size={14} /></span>
-                  <span>Industry Templates</span>
-                  <span className="section-count-pill">{filteredTemplates.length}</span>
-                </span>
-                <button type="button" className="btn-sm" onClick={() => setNav('templates')}>
-                  Browse All ({INDUSTRY_TEMPLATES.length})
-                </button>
-              </h2>
-
-              <div className="filter-strip" role="tablist" aria-label="Industry filter">
-                {INDUSTRY_CATEGORIES.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    className={`chip-btn ${industry === cat ? 'active' : ''}`}
-                    onClick={() => setIndustry(cat)}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-
-              <div className="template-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
-                {(industry === 'All' && !query
-                  ? filteredTemplates.slice(0, 4)
-                  : filteredTemplates
-                ).map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    className="template-card"
-                    onClick={() => {
-                      guardNewLabel(() => {
-                        trackHabit({
-                          kind: 'template',
-                          docId: tpl.doc.id,
-                          title: tpl.doc.title,
-                          width: tpl.doc.width,
-                          height: tpl.doc.height,
-                        });
-                        onOpenDocument(createNewDocFromTemplate(tpl.doc), 'local', { fromTemplate: true });
-                      });
-                    }}
-                  >
-                    <div className="template-thumb"><MiniPreview doc={tpl.doc} /></div>
-                    <div className="template-meta">
-                      <strong>{tpl.doc.title}</strong>
-                      <span>{tpl.industry} · {tpl.sizeLabel}</span>
-                      <span>{tpl.useCase}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            {/* Detailed Scannable Stock & Quick Actions Watchlist */}
-            <section className="start-section">
-              <h2>
-                <span className="section-title-group">
-                  <span className="section-icon-badge"><Boxes size={14} /></span>
-                  <span>Stock &amp; Reorder Watchlist</span>
-                  <span className="section-count-pill">{STOCK_ITEMS.length}</span>
-                </span>
-                <button type="button" className="btn-sm" onClick={() => setNav('supplies')}>
-                  View All
-                </button>
-              </h2>
-              <div className="watchlist-card">
-                {stockItems.map((item) => {
-                  const isLow = item.onHand <= item.reorderPoint;
-                  const fillPct = Math.max(4, Math.min(100, (item.onHand / item.maxStock) * 100));
-                  const minPct = Math.max(5, Math.min(95, (item.reorderPoint / item.maxStock) * 100));
-                  const deltaLabel =
-                    item.delta < 0 ? `▼ ${item.delta}` : item.delta > 0 ? `▲ +${item.delta}` : '• 0';
-                  return (
-                    <div key={item.sku} className={`watchlist-row stock-row ${isLow ? 'is-low' : 'is-ok'}`}>
-                      <div className="stock-meta">
-                        <div className="stock-title-line">
-                          <strong title={item.name}>{item.name}</strong>
-                        </div>
-                        <div className="stock-sub-line tabular-nums">
-                          <span className="stock-sku-tag">{item.sku}</span>
-                          <span className={`stock-delta ${item.delta < 0 ? 'down' : item.delta > 0 ? 'up' : 'flat'}`}>
-                            {deltaLabel}
-                          </span>
-                          <span className="stock-min-label">
-                            min {item.reorderPoint} / {item.maxStock} {item.unit}
-                          </span>
-                        </div>
-                        <div className="stock-bar-track" title={`On-hand ${item.onHand} / ${item.maxStock} ${item.unit} (reorder ≤ ${item.reorderPoint})`}>
-                          <div
-                            className={`stock-bar-fill ${isLow ? 'low' : 'healthy'}`}
-                            style={{ width: `${fillPct}%` }}
-                          />
-                          <span
-                            className="stock-bar-min-mark"
-                            style={{ left: `${minPct}%` }}
-                            title={`Reorder point: ${item.reorderPoint} ${item.unit}`}
-                          />
-                        </div>
+          <section className="start-section">
+            <h2>
+              <span className="section-title-group">
+                <span className="section-icon-badge"><Boxes size={14} /></span>
+                <span>Stock &amp; Reorder Watchlist</span>
+                <span className="section-count-pill">{STOCK_ITEMS.length}</span>
+              </span>
+              <button type="button" className="btn-sm" onClick={() => setNav('supplies')}>
+                View All
+              </button>
+            </h2>
+            <div className="watchlist-card">
+              {stockItems.map((item) => {
+                const isLow = item.onHand <= item.reorderPoint;
+                const fillPct = Math.max(4, Math.min(100, (item.onHand / item.maxStock) * 100));
+                const minPct = Math.max(5, Math.min(95, (item.reorderPoint / item.maxStock) * 100));
+                const deltaLabel =
+                  item.delta < 0 ? `▼ ${item.delta}` : item.delta > 0 ? `▲ +${item.delta}` : '• 0';
+                return (
+                  <div key={item.sku} className={`watchlist-row stock-row ${isLow ? 'is-low' : 'is-ok'}`}>
+                    <div className="stock-meta">
+                      <div className="stock-title-line">
+                        <strong title={item.name}>{item.name}</strong>
                       </div>
-
-                      <div className="stock-spark-col" title={`7-day trend: ${item.trend.join(' → ')}`}>
-                        <StockSparkline data={item.trend} isLow={isLow} id={item.sku} />
+                      <div className="stock-sub-line tabular-nums">
+                        <span className="stock-sku-tag">{item.sku}</span>
+                        <span className={`stock-delta ${item.delta < 0 ? 'down' : item.delta > 0 ? 'up' : 'flat'}`}>
+                          {deltaLabel}
+                        </span>
+                        <span className="stock-min-label">
+                          min {item.reorderPoint} / {item.maxStock} {item.unit}
+                        </span>
                       </div>
-
-                      <div className="stock-right-col tabular-nums">
-                        <div className={`stock-qty ${isLow ? 'low' : 'healthy'}`}>
-                          <strong>{item.onHand}</strong>
-                          <span>{item.unit}</span>
-                        </div>
-                        {isLow ? (
-                          <button
-                            type="button"
-                            className="btn-primary btn-sm stock-action-btn"
-                            onClick={() => {
-                              const orderQty = Math.max(1, item.maxStock - item.onHand);
-                              void submitReorderRfq({
-                                sku: item.sku,
-                                name: item.name,
-                                qty: orderQty,
-                                unit: item.unit,
-                              });
-                            }}
-                          >
-                            Reorder
-                          </button>
-                        ) : (
-                          <span className="pill-badge pill-emerald stock-ok-pill">OK</span>
-                        )}
+                      <div className="stock-bar-track" title={`On-hand ${item.onHand} / ${item.maxStock} ${item.unit} (reorder ≤ ${item.reorderPoint})`}>
+                        <div
+                          className={`stock-bar-fill ${isLow ? 'low' : 'healthy'}`}
+                          style={{ width: `${fillPct}%` }}
+                        />
+                        <span
+                          className="stock-bar-min-mark"
+                          style={{ left: `${minPct}%` }}
+                          title={`Reorder point: ${item.reorderPoint} ${item.unit}`}
+                        />
                       </div>
                     </div>
-                  );
-                })}
-                <div className="watchlist-row" style={{ background: '#f8fafc' }}>
-                  <div className="watchlist-info">
-                    <strong>Batch CSV / Serial Print</strong>
-                    <span>Print 100+ SKUs from spreadsheet</span>
+
+                    <div className="stock-spark-col" title={`7-day trend: ${item.trend.join(' → ')}`}>
+                      <StockSparkline data={item.trend} isLow={isLow} id={item.sku} />
+                    </div>
+
+                    <div className="stock-right-col tabular-nums">
+                      <div className={`stock-qty ${isLow ? 'low' : 'healthy'}`}>
+                        <strong>{item.onHand}</strong>
+                        <span>{item.unit}</span>
+                      </div>
+                      {isLow ? (
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm stock-action-btn"
+                          onClick={() => {
+                            const orderQty = Math.max(1, item.maxStock - item.onHand);
+                            void submitReorderRfq({
+                              sku: item.sku,
+                              name: item.name,
+                              qty: orderQty,
+                              unit: item.unit,
+                            });
+                          }}
+                        >
+                          Reorder
+                        </button>
+                      ) : (
+                        <span className="pill-badge pill-emerald stock-ok-pill">OK</span>
+                      )}
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn-sm"
-                    onClick={() =>
-                      onOpenDocument(createNewDocFromTemplate(INDUSTRY_TEMPLATES[0].doc), 'local', {
-                        fromTemplate: true,
-                      })
-                    }
-                  >
-                    Open Batch
-                  </button>
+                );
+              })}
+              <div className="watchlist-row" style={{ background: '#f8fafc' }}>
+                <div className="watchlist-info">
+                  <strong>Batch CSV / Serial Print</strong>
+                  <span>Print 100+ SKUs from spreadsheet</span>
                 </div>
+                <button
+                  type="button"
+                  className="btn-sm"
+                  onClick={() =>
+                    onOpenDocument(createNewDocFromTemplate(INDUSTRY_TEMPLATES[0].doc), 'local', {
+                      fromTemplate: true,
+                    })
+                  }
+                >
+                  Open Batch
+                </button>
               </div>
-            </section>
-          </div>
+            </div>
+          </section>
         )}
 
         {nav === 'templates' && (
@@ -1872,6 +1856,221 @@ export const StartScreen: React.FC<StartScreenProps> = ({
 
         </div>
       </main>
+
+      {newLabelModalOpen && (
+        <div
+          className="nl-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="สร้างฉลากใหม่"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setNewLabelModalOpen(false);
+          }}
+        >
+          <div className="nl-modal">
+            <div className="nl-header">
+              <div>
+                <h2>สร้างฉลากใหม่</h2>
+                <p>เลือกเริ่มจากกระดาษเปล่า (Blank) หรือเลือกแม่แบบสำเร็จรูปตามอุตสาหกรรม</p>
+              </div>
+              <button
+                type="button"
+                className="sa-close"
+                aria-label="ปิดหน้าต่างสร้างฉลากใหม่"
+                onClick={() => setNewLabelModalOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="nl-body">
+              {/* Featured Blank Label Option */}
+              <div className="nl-blank-card">
+                <div className="nl-blank-preview-wrap">
+                  {(() => {
+                    const scale = Math.min(100 / Math.max(10, blankWidthMm), 68 / Math.max(10, blankHeightMm));
+                    const pw = Math.max(38, Math.round(blankWidthMm * scale));
+                    const ph = Math.max(26, Math.round(blankHeightMm * scale));
+                    return (
+                      <div className="nl-blank-paper tabular-nums" style={{ width: pw, height: ph }}>
+                        {blankWidthMm}×{blankHeightMm}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div className="nl-blank-info">
+                  <div className="nl-blank-title">
+                    <strong>เริ่มจากกระดาษเปล่า (Blank Label)</strong>
+                    <span className="sa-badge blue">กำหนดขนาดเอง</span>
+                  </div>
+                  <div className="nl-blank-controls">
+                    <div className="nl-dim-field">
+                      <span>กว้าง</span>
+                      <NumberField
+                        value={blankWidthMm}
+                        onChange={setBlankWidthMm}
+                        min={10}
+                        max={300}
+                        step={1}
+                        compact
+                        ariaLabel="Blank label width mm"
+                        style={{ width: 96 }}
+                      />
+                      <span>mm</span>
+                    </div>
+                    <div className="nl-dim-field">
+                      <span>สูง</span>
+                      <NumberField
+                        value={blankHeightMm}
+                        onChange={setBlankHeightMm}
+                        min={10}
+                        max={300}
+                        step={1}
+                        compact
+                        ariaLabel="Blank label height mm"
+                        style={{ width: 96 }}
+                      />
+                      <span>mm</span>
+                    </div>
+                  </div>
+                  <div className="nl-preset-row">
+                    {[
+                      [40, 22],
+                      [50, 30],
+                      [60, 40],
+                      [70, 45],
+                      [100, 100],
+                      [100, 150],
+                    ].map(([w, h]) => (
+                      <button
+                        key={`${w}x${h}`}
+                        type="button"
+                        className={`chip-btn tabular-nums ${blankWidthMm === w && blankHeightMm === h ? 'active' : ''}`}
+                        onClick={() => {
+                          setBlankWidthMm(w);
+                          setBlankHeightMm(h);
+                        }}
+                      >
+                        {w}×{h}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="nl-blank-cta"
+                  onClick={() => {
+                    guardNewLabel(() => {
+                      const doc: LabelDocument = {
+                        ...structuredClone(BLANK_DOC),
+                        id: `doc-${Date.now()}`,
+                        width: blankWidthMm,
+                        height: blankHeightMm,
+                      };
+                      setNewLabelModalOpen(false);
+                      onOpenDocument(
+                        doc,
+                        studioSession?.mode === 'account' ? 'cloud' : 'local',
+                        { fromTemplate: true },
+                      );
+                    });
+                  }}
+                >
+                  <FilePlus2 size={15} /> สร้างฉลากเปล่า
+                </button>
+              </div>
+
+              {/* Ready-made Industry Templates */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div className="nl-tpl-head">
+                  <div className="section-title-group">
+                    <span className="section-icon-badge"><Sparkles size={14} /></span>
+                    <strong style={{ fontSize: 14, color: '#0f172a' }}>แม่แบบสำเร็จรูป (Industry Templates)</strong>
+                    <span className="section-count-pill">{modalFilteredTemplates.length}</span>
+                  </div>
+                  <div className="nl-search">
+                    <Search size={14} color="#64748b" />
+                    <input
+                      type="text"
+                      placeholder="ค้นหาแม่แบบ เช่น Waybill, Retail, RFID..."
+                      value={modalQuery}
+                      onChange={(e) => setModalQuery(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="filter-strip" role="tablist" aria-label="กรองตามอุตสาหกรรม">
+                  {INDUSTRY_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      role="tab"
+                      aria-selected={modalIndustry === cat}
+                      className={`chip-btn ${modalIndustry === cat ? 'active' : ''}`}
+                      onClick={() => setModalIndustry(cat)}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                {modalFilteredTemplates.length === 0 ? (
+                  <div className="empty-state" style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+                    <span>ไม่พบแม่แบบที่ตรงกับคำค้นหา</span>
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      onClick={() => {
+                        setModalQuery('');
+                        setModalIndustry('All');
+                      }}
+                    >
+                      แสดงแม่แบบทั้งหมด ({INDUSTRY_TEMPLATES.length})
+                    </button>
+                  </div>
+                ) : (
+                  <div className="nl-template-grid">
+                    {modalFilteredTemplates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        className="template-card"
+                        onClick={() => {
+                          guardNewLabel(() => {
+                            trackHabit({
+                              kind: 'template',
+                              docId: tpl.doc.id,
+                              title: tpl.doc.title,
+                              width: tpl.doc.width,
+                              height: tpl.doc.height,
+                              industry: tpl.industry,
+                            });
+                            setNewLabelModalOpen(false);
+                            onOpenDocument(
+                              createNewDocFromTemplate(tpl.doc),
+                              studioSession?.mode === 'account' ? 'cloud' : 'local',
+                              { fromTemplate: true },
+                            );
+                          });
+                        }}
+                      >
+                        <div className="template-thumb"><MiniPreview doc={tpl.doc} /></div>
+                        <div className="template-meta">
+                          <strong>{tpl.doc.title}</strong>
+                          <span className="tabular-nums">{tpl.industry} · {tpl.sizeLabel}</span>
+                          <span>{tpl.useCase}</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {settingsModalOpen && (
         <div

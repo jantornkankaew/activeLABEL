@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { FONT_GROUPS, FONT_OPTIONS } from './fonts';
 
@@ -19,25 +20,80 @@ export const FontPickerDropdown: React.FC<FontPickerDropdownProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const updateMenuPosition = useCallback(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const menuWidth = 280;
+    const maxMenuHeight = 360;
+    const pad = 8;
+    const gap = 6;
+
+    const left = Math.max(pad, Math.min(rect.left, window.innerWidth - menuWidth - pad));
+    const spaceBelow = window.innerHeight - rect.bottom - gap - pad;
+    const spaceAbove = rect.top - gap - pad;
+
+    const openUp =
+      placement === 'up'
+        ? spaceAbove >= 200 || spaceAbove >= spaceBelow
+        : spaceBelow < 200 && spaceAbove > spaceBelow;
+
+    if (openUp) {
+      setMenuStyle({
+        position: 'fixed',
+        left,
+        bottom: window.innerHeight - rect.top + gap,
+        width: menuWidth,
+        maxHeight: Math.min(maxMenuHeight, Math.max(160, spaceAbove)),
+        zIndex: 1000,
+      });
+    } else {
+      setMenuStyle({
+        position: 'fixed',
+        left,
+        top: rect.bottom + gap,
+        width: menuWidth,
+        maxHeight: Math.min(maxMenuHeight, Math.max(160, spaceBelow)),
+        zIndex: 1000,
+      });
+    }
+  }, [placement]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+  }, [open, updateMenuPosition]);
 
   useEffect(() => {
     if (!open) return;
     const onDocDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const target = e.target as Node;
+      if (
+        wrapRef.current?.contains(target) ||
+        menuRef.current?.contains(target)
+      ) {
+        return;
       }
+      setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpen(false);
     };
     document.addEventListener('mousedown', onDocDown);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', updateMenuPosition);
+    window.addEventListener('scroll', updateMenuPosition, true);
     return () => {
       document.removeEventListener('mousedown', onDocDown);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', updateMenuPosition, true);
     };
-  }, [open]);
+  }, [open, updateMenuPosition]);
 
   const q = query.trim().toLowerCase();
 
@@ -68,28 +124,30 @@ export const FontPickerDropdown: React.FC<FontPickerDropdownProps> = ({
         <ChevronDown size={13} style={{ flexShrink: 0, color: '#777a80' }} />
       </button>
 
-      {open && (
-        <div
-          role="listbox"
-          aria-label="Font family list"
-          style={{
-            position: 'absolute',
-            left: 0,
-            ...(placement === 'up' ? { bottom: 36 } : { top: 36 }),
-            width: 280,
-            maxHeight: 360,
-            background: 'rgba(255, 255, 255, 0.98)',
-            backdropFilter: 'blur(16px)',
-            border: '1px solid #e5e4df',
-            borderRadius: 14,
-            boxShadow: '0 16px 44px rgba(32, 33, 36, 0.16)',
-            zIndex: 40,
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            whiteSpace: 'normal',
-          }}
-        >
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label="Font family list"
+            style={{
+              position: 'fixed',
+              width: 280,
+              maxHeight: 360,
+              background: 'rgba(255, 255, 255, 0.98)',
+              backdropFilter: 'blur(16px)',
+              border: '1px solid #e5e4df',
+              borderRadius: 14,
+              boxShadow: '0 16px 44px rgba(32, 33, 36, 0.16)',
+              zIndex: 1000,
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              whiteSpace: 'normal',
+              ...menuStyle,
+            }}
+          >
           <div
             style={{
               display: 'flex',
@@ -198,8 +256,9 @@ export const FontPickerDropdown: React.FC<FontPickerDropdownProps> = ({
               );
             })}
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 };

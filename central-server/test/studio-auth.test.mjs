@@ -172,3 +172,189 @@ test('Studio OAuth providers & social sign-up/link reuse accounts without duplic
   const identities = db.sqlite.prepare('SELECT provider FROM studio_oauth_identities WHERE user_id = ?').all(g1.user.id);
   assert.equal(identities.length, 2);
 });
+
+test('Google OAuth 2.0 redirect flow verifies Google profile via PKCE and exchanges one-time handoff', async () => {
+  const oldEnv = {
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    NODE_ENV: process.env.NODE_ENV,
+  };
+  process.env.GOOGLE_CLIENT_ID = 'test-client-id.apps.googleusercontent.com';
+  process.env.GOOGLE_CLIENT_SECRET = 'test-google-secret';
+
+  const db = openErpDatabase(':memory:');
+  const engine = createErpEngine(db, { seed: true });
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    if (url === 'https://oauth2.googleapis.com/token') {
+      const form = new URLSearchParams(String(init.body || ''));
+      assert.equal(form.get('grant_type'), 'authorization_code');
+      assert.equal(form.get('client_id'), 'test-client-id.apps.googleusercontent.com');
+      assert.equal(form.get('client_secret'), 'test-google-secret');
+      assert.equal(form.get('code'), 'google-auth-code');
+      assert.equal(
+        form.get('redirect_uri'),
+        'http://127.0.0.1:4180/api/v2/studio/oauth/google/callback',
+      );
+      assert.ok(form.get('code_verifier'));
+      return new Response(JSON.stringify({ access_token: 'google-access-token', token_type: 'Bearer' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === 'https://openidconnect.googleapis.com/v1/userinfo') {
+      assert.equal(init.headers.Authorization, 'Bearer google-access-token');
+      return new Response(
+        JSON.stringify({
+          sub: 'google-subject-123',
+          email: 'new.user@gmail.com',
+          email_verified: true,
+          name: 'New Google User',
+          picture: 'https://example.com/avatar.png',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected OAuth fetch: ${url}`);
+  };
+
+  try {
+    const studio = createStudioAuthService(db, engine, { seed: true, fetchImpl });
+    const googleProvider = studio.getOAuthProviders().find((p) => p.id === 'google');
+    assert.equal(googleProvider.configured, true);
+    assert.equal(googleProvider.mode, 'oauth2');
+
+    const start = studio.startOAuth({
+      provider: 'google',
+      redirectUri: 'http://127.0.0.1:4180/api/v2/studio/oauth/google/callback',
+      returnOrigin: 'http://127.0.0.1:4180',
+      rememberMe: false,
+    });
+    const authUrl = new URL(start.authUrl);
+    assert.equal(authUrl.origin, 'https://accounts.google.com');
+    assert.equal(authUrl.pathname, '/o/oauth2/v2/auth');
+    assert.equal(authUrl.searchParams.get('client_id'), 'test-client-id.apps.googleusercontent.com');
+    assert.equal(authUrl.searchParams.get('response_type'), 'code');
+    assert.equal(authUrl.searchParams.get('scope'), 'openid email profile');
+    assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(authUrl.searchParams.get('prompt'), 'select_account');
+    const state = authUrl.searchParams.get('state');
+    assert.ok(state && state.length >= 64);
+
+    // Unknown state is rejected.
+    await assert.rejects(
+      () =>
+        studio.completeOAuthCallback({
+          provider: 'google',
+          state: 'bogus-state',
+          error: 'access_denied',
+        }),
+      (err) => err.code === 'OAUTH_STATE_INVALID',
+    );
+
+    // Cancelling at Google (access_denied) maps to OAUTH_CANCELLED and consumes state.
+    const cancelStart = studio.startOAuth({
+      provider: 'google',
+      redirectUri: 'http://127.0.0.1:4180/api/v2/studio/oauth/google/callback',
+      returnOrigin: 'http://127.0.0.1:4180',
+    });
+    const cancelState = new URL(cancelStart.authUrl).searchParams.get('state');
+    await assert.rejects(
+      () =>
+        studio.completeOAuthCallback({
+          provider: 'google',
+          state: cancelState,
+          error: 'access_denied',
+        }),
+      (err) => err.code === 'OAUTH_CANCELLED' && err.returnOrigin === 'http://127.0.0.1:4180',
+    );
+    assert.equal(calls.filter((c) => c.url.includes('oauth2.googleapis.com/token')).length, 0);
+
+    const callback = await studio.completeOAuthCallback({
+      provider: 'google',
+      code: 'google-auth-code',
+      state,
+      ip: '127.0.0.1',
+    });
+    assert.equal(callback.ok, true);
+    assert.equal(callback.provider, 'google');
+    assert.equal(callback.returnOrigin, 'http://127.0.0.1:4180');
+    assert.ok(callback.handoffCode && callback.handoffCode.length >= 64);
+    assert.equal(calls.filter((c) => c.url.includes('oauth2.googleapis.com/token')).length, 1);
+
+    // State is single-use.
+    await assert.rejects(
+      () =>
+        studio.completeOAuthCallback({
+          provider: 'google',
+          code: 'google-auth-code',
+          state,
+          ip: '127.0.0.1',
+        }),
+      (err) => err.code === 'OAUTH_STATE_INVALID' && err.returnOrigin === 'http://127.0.0.1:4180',
+    );
+
+    // Handoff code creates the real session once.
+    const sess = studio.exchangeOAuthCode({ code: callback.handoffCode, ip: '127.0.0.1' });
+    assert.equal(sess.ok, true);
+    assert.equal(sess.provider, 'google');
+    assert.equal(sess.isNewAccount, true);
+    assert.equal(sess.rememberMe, false);
+    assert.equal(sess.user.email, 'new.user@gmail.com');
+    assert.equal(sess.user.fullName, 'New Google User');
+    assert.equal(sess.org.planCode, 'FREE');
+    assert.ok(studio.authenticate(`Bearer ${sess.token}`));
+    const ttlSec = sess.expiresAt - Math.floor(Date.now() / 1000);
+    assert.ok(ttlSec > 11 * 3600 && ttlSec <= 12 * 3600 + 5);
+
+    const identity = db.sqlite
+      .prepare('SELECT provider, provider_subject, avatar_url FROM studio_oauth_identities WHERE user_id = ?')
+      .get(sess.user.id);
+    assert.equal(identity.provider, 'google');
+    assert.equal(identity.provider_subject, 'google-subject-123');
+    assert.equal(identity.avatar_url, 'https://example.com/avatar.png');
+
+    assert.throws(
+      () => studio.exchangeOAuthCode({ code: callback.handoffCode }),
+      (err) => err.code === 'OAUTH_CODE_INVALID',
+    );
+
+    // A later Google sign-in with the same subject reuses the same account.
+    const secondStart = studio.startOAuth({
+      provider: 'google',
+      redirectUri: 'http://127.0.0.1:4180/api/v2/studio/oauth/google/callback',
+      returnOrigin: 'http://127.0.0.1:4180',
+    });
+    const secondCallback = await studio.completeOAuthCallback({
+      provider: 'google',
+      code: 'google-auth-code',
+      state: new URL(secondStart.authUrl).searchParams.get('state'),
+      ip: '127.0.0.1',
+    });
+    const secondSess = studio.exchangeOAuthCode({ code: secondCallback.handoffCode, ip: '127.0.0.1' });
+    assert.equal(secondSess.isNewAccount, false);
+    assert.equal(secondSess.user.id, sess.user.id);
+    assert.equal(secondSess.org.id, sess.org.id);
+    assert.equal(
+      db.sqlite.prepare('SELECT COUNT(*) AS cnt FROM studio_users WHERE email = ?').get('new.user@gmail.com').cnt,
+      1,
+    );
+
+    // Even with Google configured, the legacy client-supplied email completion cannot bypass OAuth.
+    assert.throws(
+      () =>
+        studio.oauthLoginOrRegister({
+          provider: 'google',
+          email: 'new.user@gmail.com',
+          fullName: 'Spoofed User',
+        }),
+      (err) => err.code === 'OAUTH_VERIFICATION_REQUIRED',
+    );
+  } finally {
+    for (const [key, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

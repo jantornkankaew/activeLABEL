@@ -23,7 +23,9 @@ import {
 } from "../src/editor/habitEngine.ts";
 import { resolveDataBinding } from "../src/editor/dataBinding.ts";
 import { parseDelimitedText, parseJsonRecords } from "../src/editor/dataSourceManager.ts";
-import { analyzePrintQuality } from "../src/editor/printQualityAnalyzer.ts";
+import { analyzePrintQuality, buildBarcodeDpiFitPlan } from "../src/editor/printQualityAnalyzer.ts";
+import { INDUSTRY_TEMPLATES } from "../src/editor/industryTemplates.ts";
+import { sanitizeLabelFileName } from "../src/editor/localFolder.ts";
 import {
   computeMultiAcrossOffsetsMm,
   createDefaultDocument,
@@ -407,4 +409,96 @@ test("analyzePrintQuality flags small Thai/Latin text, sub-dot barcodes, QR, and
   };
   const rCrisp = analyzePrintQuality(crispDoc, 203);
   assert.equal(rCrisp.ok, true, `expected integer-dot barcode to pass, got: ${JSON.stringify(rCrisp.issues)}`);
+});
+
+test("barcode quality uses encoded bwip-js module count and suggests widths that fit the label", () => {
+  const doc = {
+    id: "qa-code128-subsets",
+    title: "Cafe label",
+    revision: 1,
+    width: 50,
+    height: 30,
+    settings: { unit: "mm", dpi: 203, gridVisible: true, snapToGrid: false, gridStep: 1 },
+    objects: [
+      { id: "bc", name: "Barcode", kind: "barcode", x: 4, y: 19, width: 42, height: 8, content: "SKU-10042", symbology: "code128", fontSize: 3, bold: false },
+    ],
+  };
+  const r203 = analyzePrintQuality(doc, 203);
+  const issue = r203.issues.find((i) => i.code === "NON_INTEGER_BARCODE_DOT");
+  assert.ok(issue, "42mm SKU-10042 at 203 DPI is not an integer number of dots per module");
+  assert.ok(issue.message.includes("2.73 dots/mod"), `expected encoded module count 123 (2.73 dots/mod), got: ${issue.message}`);
+  assert.ok(issue.suggestion.includes("30.78 mm"), `expected feasible 2-dot suggestion, got: ${issue.suggestion}`);
+  assert.ok(issue.suggestion.includes("300 DPI"), "300 DPI resolves this layout to 4.03 dots/mod");
+  assert.equal(issue.suggestion.includes("50.3"), false, "suggestion must not exceed the 50mm label");
+
+  const r300 = analyzePrintQuality({ ...doc, settings: { ...doc.settings, dpi: 300 } }, 300);
+  assert.equal(r300.ok, true, `300 DPI should be crisp, got: ${JSON.stringify(r300.issues)}`);
+
+  const rSnapped = analyzePrintQuality({ ...doc, objects: [{ ...doc.objects[0], width: 30.78 }] }, 203);
+  assert.equal(rSnapped.ok, true, `30.78mm should snap cleanly at 203 DPI, got: ${JSON.stringify(rSnapped.issues)}`);
+});
+
+test("buildBarcodeDpiFitPlan recalculates barcode widths to integer dots that fit the label", () => {
+  const makeDoc = (x, width, dpi = 203) => ({
+    id: "qa-fit-plan",
+    title: "Cafe label",
+    revision: 1,
+    width: 50,
+    height: 30,
+    settings: { unit: "mm", dpi, gridVisible: true, snapToGrid: false, gridStep: 1 },
+    objects: [
+      { id: "bc", name: "Barcode", kind: "barcode", x, y: 19, width, height: 8, content: "SKU-10042", symbology: "code128", fontSize: 3, bold: false },
+    ],
+  });
+
+  // Seed-like layout at x=4, width=42: 3 dots/mod would be 46.17 mm (x+width 50.17 > 50),
+  // so the fitter falls back to 2 dots/mod = 30.78 mm.
+  const docA = makeDoc(4, 42);
+  const planA = buildBarcodeDpiFitPlan(docA, 203);
+  assert.equal(planA.commands.length, 1);
+  assert.equal(planA.fixes[0].dots, 2);
+  assert.equal(planA.fixes[0].width, 30.78);
+  assert.equal(planA.commands[0].op, "update");
+  assert.deepEqual(planA.commands[0].changes, { width: 30.78 });
+  const fixedA = structuredClone(docA);
+  Object.assign(fixedA.objects[0], planA.commands[0].changes);
+  const reportA = analyzePrintQuality(fixedA, 203);
+  assert.equal(reportA.ok, true, `auto-fit should clear warnings, got: ${JSON.stringify(reportA.issues)}`);
+
+  // Template-like layout at x=3, width=44: 3 dots/mod = 46.17 mm fits (x+width 49.17 <= 50).
+  const docB = makeDoc(3, 44);
+  const planB = buildBarcodeDpiFitPlan(docB, 203);
+  assert.equal(planB.commands.length, 1);
+  assert.equal(planB.fixes[0].dots, 3);
+  assert.equal(planB.fixes[0].width, 46.17);
+  const fixedB = structuredClone(docB);
+  Object.assign(fixedB.objects[0], planB.commands[0].changes);
+  assert.equal(analyzePrintQuality(fixedB, 203).ok, true);
+
+  // Already crisp at 203 DPI and at 300 DPI -> no commands.
+  assert.equal(buildBarcodeDpiFitPlan({ ...docA, objects: [{ ...docA.objects[0], width: 30.78 }] }, 203).commands.length, 0);
+  assert.equal(buildBarcodeDpiFitPlan(makeDoc(4, 42, 300), 300).commands.length, 0);
+});
+
+test("local folder save picks safe JSON filenames for label titles", () => {
+  assert.equal(sanitizeLabelFileName("Cafe / Roast: #1"), "Cafe - Roast- #1.json");
+  assert.equal(sanitizeLabelFileName("  "), "Untitled Label.json");
+  assert.equal(sanitizeLabelFileName("already.json"), "already.json");
+  assert.equal(sanitizeLabelFileName("report.JSON"), "report.JSON");
+  assert.equal(sanitizeLabelFileName("bad\\name*?.json"), "bad-name-.json");
+  assert.ok(sanitizeLabelFileName("x".repeat(120)).length <= 80);
+});
+
+test("all built-in industry templates open with a clean print quality report", () => {
+  const failing = [];
+  for (const template of INDUSTRY_TEMPLATES) {
+    const report = analyzePrintQuality(template.doc);
+    if (!report.ok) {
+      failing.push({
+        id: template.id,
+        issues: report.issues.map((i) => `${i.code}:${i.elementId}:${i.message}`),
+      });
+    }
+  }
+  assert.deepEqual(failing, []);
 });

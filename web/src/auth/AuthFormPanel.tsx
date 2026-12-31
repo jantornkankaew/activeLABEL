@@ -9,6 +9,7 @@ import {
   registerStudioAccount,
   requestStudioPasswordReset,
   restoreStudioAccount,
+  startStudioOAuth,
   type OAuthProviderId,
   type OAuthProviderInfo,
   type RecoveryInfo,
@@ -129,10 +130,14 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
   const [recoverySource, setRecoverySource] = useState<'login' | 'register'>('login');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [oauthError, setOAuthError] = useState<string | null>(null);
+  const [oauthRedirecting, setOAuthRedirecting] = useState<OAuthProviderId | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
     setError(null);
+    setOAuthError(null);
+    setOAuthRedirecting(null);
     setSuccessMsg(null);
     setRecoveryInfo(null);
     setResetMode('none');
@@ -241,6 +246,7 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
     companyName?: string;
   }) => {
     setError(null);
+    setOAuthError(null);
     setBusy(true);
     try {
       const sess = await completeOAuthLogin(payload);
@@ -249,6 +255,52 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleOAuthClick = async (providerId: OAuthProviderId) => {
+    setError(null);
+    setOAuthError(null);
+    let providerInfo = providers.find((p) => p.id === providerId);
+    if (!providerInfo) {
+      try {
+        const fresh = await fetchOAuthProviders();
+        setProviders(fresh);
+        providerInfo = fresh.find((p) => p.id === providerId);
+      } catch {
+        setOAuthError('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อตรวจสอบการตั้งค่า OAuth ได้ กรุณาลองใหม่อีกครั้ง');
+        return;
+      }
+    }
+
+    if (providerId !== 'google' && providerInfo?.mode !== 'oauth2') {
+      setActiveOAuth(providerId);
+      return;
+    }
+
+    if (providerId === 'google' && providerInfo?.mode !== 'oauth2') {
+      setOAuthError(
+        'Google Sign-In ยังไม่ได้ตั้งค่าบนเซิร์ฟเวอร์ กรุณาตั้งค่า GOOGLE_CLIENT_ID และ GOOGLE_CLIENT_SECRET แล้วลองใหม่',
+      );
+      return;
+    }
+
+    setOAuthRedirecting(providerId);
+    try {
+      const { authUrl } = await startStudioOAuth(providerId, true);
+      window.location.assign(authUrl);
+    } catch (err) {
+      const code = (err as StudioApiError)?.code;
+      if (code === 'OAUTH_NOT_CONFIGURED') {
+        setOAuthError(
+          'Google Sign-In ยังไม่ได้ตั้งค่าบนเซิร์ฟเวอร์ กรุณาตั้งค่า GOOGLE_CLIENT_ID และ GOOGLE_CLIENT_SECRET แล้วลองใหม่',
+        );
+      } else if (code === 'OAUTH_NOT_IMPLEMENTED') {
+        setOAuthError('ผู้ให้บริการนี้ยังไม่รองรับ OAuth 2.0 กรุณาดำเนินการด้วยอีเมลหรือ Google');
+      } else {
+        setOAuthError(err instanceof Error ? err.message : String(err));
+      }
+      setOAuthRedirecting(null);
     }
   };
 
@@ -631,28 +683,30 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
         </div>
       )}
 
+      {oauthError && (
+        <div className="sa-error" role="alert">
+          {oauthError}
+        </div>
+      )}
+
       {/* Social OAuth Buttons */}
       <div className="sa-oauth-stack" aria-label="Social Sign-In Options">
         <button
           type="button"
           className="sa-oauth-btn"
-          onClick={() => {
-            setError(null);
-            setActiveOAuth('google');
-          }}
+          disabled={busy || oauthRedirecting !== null}
+          onClick={() => void handleOAuthClick('google')}
         >
           <GoogleIcon />
-          <span>ดำเนินการต่อด้วย Google</span>
+          <span>{oauthRedirecting === 'google' ? 'กำลังไปที่ Google...' : 'ดำเนินการต่อด้วย Google'}</span>
         </button>
 
         <div className="sa-oauth-row">
           <button
             type="button"
             className="sa-oauth-btn"
-            onClick={() => {
-              setError(null);
-              setActiveOAuth('microsoft');
-            }}
+            disabled={busy || oauthRedirecting !== null}
+            onClick={() => void handleOAuthClick('microsoft')}
           >
             <MicrosoftIcon />
             <span>Microsoft</span>
@@ -660,10 +714,8 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
           <button
             type="button"
             className="sa-oauth-btn sa-oauth-line"
-            onClick={() => {
-              setError(null);
-              setActiveOAuth('line');
-            }}
+            disabled={busy || oauthRedirecting !== null}
+            onClick={() => void handleOAuthClick('line')}
           >
             <LineIcon />
             <span>LINE</span>
@@ -671,10 +723,8 @@ export const AuthFormPanel: React.FC<AuthFormPanelProps> = ({
           <button
             type="button"
             className="sa-oauth-btn sa-oauth-apple"
-            onClick={() => {
-              setError(null);
-              setActiveOAuth('apple');
-            }}
+            disabled={busy || oauthRedirecting !== null}
+            onClick={() => void handleOAuthClick('apple')}
           >
             <AppleIcon />
             <span>Apple</span>

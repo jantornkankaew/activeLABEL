@@ -1,5 +1,20 @@
-export type Kind = 'text' | 'barcode' | 'image' | 'box' | 'line';
+export type Kind = 'text' | 'barcode' | 'image' | 'box' | 'line' | 'gda';
 export type TextAlign = 'left' | 'center' | 'right';
+export type ThaiGdaStyle = 'canister' | 'pill' | 'pill-split' | 'compact-bar';
+
+export interface ThaiGdaConfig {
+  style?: ThaiGdaStyle;
+  servingUnit?: string;
+  splitTimes?: number;
+  energyKcal: number;
+  sugarG: number;
+  fatG: number;
+  sodiumMg: number;
+  energyPct?: number;
+  sugarPct?: number;
+  fatPct?: number;
+  sodiumPct?: number;
+}
 
 export type AnchorPoint =
   | 'top-left'
@@ -122,6 +137,8 @@ export interface LabelObject {
   barTopStyle?: 'flat' | 'wave' | 'zigzag' | 'sawtooth' | 'bubble';
   showHumanReadable?: boolean;
   hriFontSize?: number;
+  inverted?: boolean;
+  gda?: ThaiGdaConfig;
 }
 
 export interface LabelDocument {

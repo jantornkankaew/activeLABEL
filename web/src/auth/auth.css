@@ -1136,6 +1136,149 @@ button.sa-quota-trigger:hover:not(:disabled) {
   }
 }
 
+/* ---------- Bottom-Left Sidebar Dock (Profile + Settings) ---------- */
+.start-sidebar-dock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  padding: 5px 8px 5px 6px;
+  margin: 8px 0 0;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 15px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.start-shell.sidebar-collapsed .start-sidebar-dock {
+  flex-direction: column;
+  justify-content: center;
+  width: 42px;
+  margin: 8px auto 0;
+  padding: 4px;
+  border-radius: 999px;
+}
+
+.start-sidebar-dock .sa-profile-anchor {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+}
+
+button.sa-dock-icon-btn {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: none;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+button.sa-dock-icon-btn:hover:not(:disabled) {
+  background: #eef7fd;
+  color: #008cd2;
+  box-shadow: none;
+}
+
+button.sa-dock-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+button.sa-dock-icon-btn[aria-expanded='true'] {
+  background: #e8f5fc;
+  color: #008cd2;
+  box-shadow: inset 0 0 0 1px rgba(0, 140, 210, 0.22);
+}
+
+button.sa-dock-profile {
+  position: relative;
+  padding: 2px;
+}
+
+button.sa-dock-profile::after {
+  content: '';
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #6eb43f;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.16);
+}
+
+button.sa-dock-profile.is-guest::after {
+  background: #94a3b8;
+}
+
+.sa-dock-profile .sa-topbar-avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 10.5px;
+  box-shadow: 0 2px 7px rgba(0, 140, 210, 0.28);
+}
+
+.sa-dock-profile .sa-topbar-avatar.guest {
+  background: #eef2f7;
+  color: #64748b;
+  box-shadow: none;
+}
+
+.sa-dock-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 4px 0 2px;
+  line-height: 1.25;
+}
+
+.sa-dock-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sa-dock-sub {
+  font-size: 10px;
+  font-weight: 500;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.start-shell.sidebar-collapsed .sa-dock-meta {
+  display: none;
+}
+
+.start-sidebar-dock .sa-profile-popover {
+  position: fixed;
+  left: 12px;
+  bottom: 64px;
+  top: auto;
+  right: auto;
+  z-index: 80;
+}
+
+.start-shell.sidebar-collapsed .start-sidebar-dock .sa-profile-popover {
+  left: 10px;
+  bottom: 98px;
+}
+
 /* ---------- Top-Right Profile Menu (Gmail-style) ---------- */
 .sa-profile-anchor {
   position: relative;

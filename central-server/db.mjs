@@ -610,6 +610,30 @@ export function openErpDatabase(dbFilePath) {
       UNIQUE(provider, provider_subject)
     );
 
+    CREATE TABLE IF NOT EXISTS studio_oauth_states (
+      state_hash TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      code_verifier TEXT NOT NULL,
+      redirect_uri TEXT NOT NULL,
+      return_origin TEXT NOT NULL,
+      remember_me INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS studio_oauth_handoffs (
+      code_hash TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES studio_users(id),
+      org_id TEXT NOT NULL REFERENCES studio_orgs(id),
+      remember_me INTEGER NOT NULL DEFAULT 1,
+      is_new_account INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER
+    );
+
     CREATE TABLE IF NOT EXISTS studio_password_resets (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES studio_users(id),
@@ -654,6 +678,8 @@ export function openErpDatabase(dbFilePath) {
     CREATE INDEX IF NOT EXISTS idx_studio_labels_org ON studio_labels(org_id, updated_at);
     CREATE INDEX IF NOT EXISTS idx_studio_sessions_user ON studio_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_studio_oauth_user ON studio_oauth_identities(user_id);
+    CREATE INDEX IF NOT EXISTS idx_studio_oauth_states_exp ON studio_oauth_states(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_studio_oauth_handoffs_user ON studio_oauth_handoffs(user_id);
     CREATE INDEX IF NOT EXISTS idx_studio_resets_email ON studio_password_resets(email);
     CREATE INDEX IF NOT EXISTS idx_admin_sessions_exp ON admin_sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_sec_audit_time ON security_audit_logs(created_at);

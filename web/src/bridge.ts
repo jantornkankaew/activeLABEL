@@ -87,9 +87,9 @@ let browserDoc: LabelDocument = {
       id: 'barcode',
       name: 'Barcode',
       kind: 'barcode',
-      x: 4,
+      x: 3,
       y: 19,
-      width: 42,
+      width: 46.17,
       height: 8,
       content: 'SKU-10042',
       fontSize: 3,
@@ -123,7 +123,6 @@ function applyLocalBrowser(doc: LabelDocument, commands: Command[]): LabelDocume
       next.title = c.title;
     }
   }
-  next.revision += 1;
   return next;
 }
 
@@ -176,12 +175,26 @@ export async function executeCommands(commands: Command[]): Promise<DocumentStat
   return getDocumentState();
 }
 
+/**
+ * Advance the visible document revision only at major checkpoints
+ * (save / AI apply / manual checkpoint / restore). Regular edits stay on the
+ * same revision but remain individually undoable via `executeCommands`.
+ */
+export async function bumpDocumentRevision(): Promise<DocumentStateDto> {
+  if (isTauri()) return invoke('bump_document_revision');
+  const nextRevision = Math.max(1, (browserDoc.revision || 0) + 1);
+  browserDoc = { ...browserDoc, revision: nextRevision };
+  persistBrowserDoc(browserDoc);
+  return getDocumentState();
+}
+
 export async function undoDocument(): Promise<DocumentStateDto> {
   if (isTauri()) return invoke('undo_document');
   const prev = browserPast.pop();
   if (prev) {
+    const currentRevision = browserDoc.revision;
     browserFuture.push(structuredClone(browserDoc));
-    browserDoc = prev;
+    browserDoc = { ...prev, revision: currentRevision };
     persistBrowserDoc(browserDoc);
   }
   return getDocumentState();
@@ -191,8 +204,9 @@ export async function redoDocument(): Promise<DocumentStateDto> {
   if (isTauri()) return invoke('redo_document');
   const next = browserFuture.pop();
   if (next) {
+    const currentRevision = browserDoc.revision;
     browserPast.push(structuredClone(browserDoc));
-    browserDoc = next;
+    browserDoc = { ...next, revision: currentRevision };
     persistBrowserDoc(browserDoc);
   }
   return getDocumentState();

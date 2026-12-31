@@ -1,33 +1,15 @@
 import React, { useMemo } from 'react';
-import bwipjs from 'bwip-js/browser';
 import type { LabelDocument } from '../types';
 import { computeAutoHriFontMm } from './anchorUtils';
-
-function renderBarcodeBarsSvg(symbology: string, content: string): string | null {
-  try {
-    const is2d = symbology === 'qrcode' || symbology === 'datamatrix';
-    const svg = bwipjs.toSVG({
-      bcid: symbology || 'code128',
-      text: content || 'SAMPLE',
-      scale: 3,
-      includetext: false,
-      ...(is2d
-        ? { paddingwidth: 2, paddingheight: 2 }
-        : { height: 11, paddingwidth: 4, paddingheight: 0 }),
-      ...(symbology === 'code93' ? { includecheck: true } : {}),
-    });
-    const par = 'xMidYMid meet';
-    return svg.replace(
-      '<svg ',
-      `<svg shape-rendering="crispEdges" style="width:100%;height:100%;display:block" preserveAspectRatio="${par}" `,
-    );
-  } catch {
-    return null;
-  }
-}
+import {
+  isRetailBarcodeSymbology,
+  renderRetailBarcodeSvgParts,
+  renderStandardBarcodeSvg,
+} from './barcodeSvg';
+import { buildThaiGdaInnerSvg, DEFAULT_THAI_GDA } from './symbols';
 
 const BarcodeBarsSvg: React.FC<{ symbology: string; content: string }> = ({ symbology, content }) => {
-  const svg = useMemo(() => renderBarcodeBarsSvg(symbology, content), [symbology, content]);
+  const svg = useMemo(() => renderStandardBarcodeSvg(symbology, content), [symbology, content]);
   if (!svg) return null;
   return <div style={{ width: '100%', height: '100%' }} dangerouslySetInnerHTML={{ __html: svg }} />;
 };
@@ -65,19 +47,23 @@ export const LabelSvgRenderer: React.FC<LabelSvgRendererProps> = ({
         if (o.kind === 'text') {
           return (
             <g key={o.id} transform={`translate(${o.x} ${o.y})`}>
+              {o.inverted && (
+                <rect width={o.width} height={o.height} rx={0.6} fill="#111827" />
+              )}
               {o.autoSize === false ? (
                 <foreignObject width={o.width * 10} height={o.height * 10} transform="scale(0.1)">
                   <div
                     style={{
                       width: '100%',
                       height: '100%',
+                      padding: o.inverted ? '7px 10px' : '4px 3px',
                       fontSize: `${o.fontSize * 10}px`,
-                      lineHeight: 1.15,
+                      lineHeight: 1.38,
                       fontWeight: o.bold ? 700 : 400,
                       fontStyle: o.italic ? 'italic' : 'normal',
                       textDecoration: o.underline ? 'underline' : 'none',
                       fontFamily: o.fontName || 'Noto Sans, sans-serif',
-                      color: '#202124',
+                      color: o.inverted ? '#ffffff' : '#202124',
                       textAlign: o.textAlign ?? 'left',
                       whiteSpace: o.wordWrap ? 'pre-wrap' : 'pre',
                       overflowWrap: o.wordWrap ? 'break-word' : 'normal',
@@ -91,14 +77,18 @@ export const LabelSvgRenderer: React.FC<LabelSvgRendererProps> = ({
                 </foreignObject>
               ) : (
                 <text
-                  x={0}
-                  y={o.fontSize * 0.85}
+                  x={o.inverted ? 1.2 : 0}
+                  y={
+                    o.inverted
+                      ? o.fontSize * 1.08 + Math.max(0, (o.height - o.fontSize * 1.45) / 2)
+                      : o.fontSize * 1.08
+                  }
                   fontSize={o.fontSize}
                   fontWeight={o.bold ? 700 : 400}
                   fontStyle={o.italic ? 'italic' : 'normal'}
                   textDecoration={o.underline ? 'underline' : 'none'}
                   fontFamily={o.fontName || 'Noto Sans, sans-serif'}
-                  fill="#202124"
+                  fill={o.inverted ? '#ffffff' : '#202124'}
                 >
                   {o.content}
                 </text>
@@ -150,10 +140,49 @@ export const LabelSvgRenderer: React.FC<LabelSvgRendererProps> = ({
           );
         }
 
+        if (o.kind === 'gda') {
+          const gda = o.gda || DEFAULT_THAI_GDA;
+          return (
+            <g key={o.id} transform={`translate(${o.x} ${o.y})`}>
+              <svg
+                x={0}
+                y={0}
+                width={o.width}
+                height={o.height}
+                viewBox="0 0 176 88"
+                preserveAspectRatio="xMidYMid meet"
+                dangerouslySetInnerHTML={{ __html: buildThaiGdaInnerSvg(gda, o.fontName) }}
+              />
+            </g>
+          );
+        }
+
         if (o.kind === 'barcode') {
-          const is2d = o.symbology === 'qrcode' || o.symbology === 'datamatrix';
+          const is2d =
+            o.symbology === 'qrcode' || o.symbology === 'datamatrix' || o.symbology === 'pdf417';
           const showHri = !is2d && o.showHumanReadable !== false;
           const hriText = o.content || 'SAMPLE';
+          const retailParts =
+            showHri && isRetailBarcodeSymbology(o.symbology)
+              ? renderRetailBarcodeSvgParts(o.symbology, hriText, o.width, o.height)
+              : null;
+          if (retailParts) {
+            return (
+              <g key={o.id} transform={`translate(${o.x} ${o.y})`}>
+                <rect width={o.width} height={o.height} fill="#ffffff" />
+                <svg
+                  x={0}
+                  y={0}
+                  width={o.width}
+                  height={o.height}
+                  viewBox={retailParts.viewBox}
+                  preserveAspectRatio="none"
+                  overflow="visible"
+                  dangerouslySetInnerHTML={{ __html: retailParts.innerHtml }}
+                />
+              </g>
+            );
+          }
           const hriFontMm = showHri
             ? o.hriFontSize && o.hriFontSize > 0
               ? o.hriFontSize

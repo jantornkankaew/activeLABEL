@@ -248,3 +248,151 @@
   - `cargo test --workspace --offline`: Exit 0 — **42 passed, 0 failed** across 22 Rust crates.
   - `node --test web/test/smoke.test.mjs`: Exit 0 — **7 passed, 0 failed**.
 - **Hardware Verification Status**: Deferred.
+
+## 2026-12-21 — Studio Google OAuth 2.0 redirect flow (replaces mock Google account picker)
+- **Task ID:** `STUDIO-OAUTH-GOOGLE-001`
+- **Scope:**
+  - Google sign-in button now requests `POST /api/v2/studio/oauth/start` and redirects straight to Google's account chooser using Authorization Code + PKCE (S256), with no email/name form.
+  - Added server-side callback (`GET /api/v2/studio/oauth/google/callback`) that exchanges the code using `GOOGLE_CLIENT_SECRET`, reads verified Google userinfo, links/creates Studio account via the existing identity resolution, and returns a short-lived hashed one-time handoff code to the Studio origin.
+  - Added `POST /api/v2/studio/oauth/exchange` to exchange the handoff for a normal hashed Studio session (`rememberMe` respected).
+  - Hardened legacy `POST /api/v2/studio/oauth/complete`: always forces `verifiedOAuth: false` server-side (ignores client `verifiedOAuth` / `providerSubject`), so configured environments reject spoofed email completion.
+  - Added `studio_oauth_states` and `studio_oauth_handoffs` tables with `CREATE TABLE IF NOT EXISTS`; cleanup on account purge/expiry.
+  - Studio app boot handles `oauth_code` / `oauth_error` redirect params, shows verifying state, exchanges once (StrictMode-safe cache), clears query params with `history.replaceState`, and runs `syncAfterAuth`.
+  - Google button shows a clear Thai message when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are not configured on the server.
+- **Files Changed:**
+  - `central-server/db.mjs`, `central-server/studio-auth.mjs`, `central-server/server.mjs`
+  - `central-server/test/studio-auth.test.mjs`
+  - `web/src/auth/studioAuth.ts`, `web/src/auth/AuthFormPanel.tsx`, `web/src/App.tsx`
+  - `docs/LABEL_ERP_ARCHITECTURE.md`, `docs/PROGRESS.md`
+- **Test Commands & Actual Results:**
+  - `npm --prefix web run build`: Exit 0 — TypeScript + Vite build passed.
+  - `npm --prefix web test`: Exit 0 — **13 passed, 0 failed**.
+  - `node --test central-server/test/*.test.mjs`: Exit 0 — **18 passed, 0 failed** (5 tests in `studio-auth.test.mjs`, including new Google PKCE redirect/cancel/reuse/handoff test).
+  - Local HTTP smoke (production mode, temp SQLite, mock Google client ID/secret): providers reports Google `mode: "oauth2"`; start returns Google authUrl with PKCE S256 and matching `redirect_uri`; bad-state callback 302s with `oauth_error=OAUTH_STATE_INVALID`; spoofed `oauth/complete` with `verifiedOAuth: true` returns **403 `OAUTH_VERIFICATION_REQUIRED`**; invalid handoff exchange returns **400 `OAUTH_CODE_INVALID`**.
+- **Decisions & Assumptions:**
+  - Only Google is implemented as real OAuth 2.0; Microsoft/LINE/Apple remain local-dev mock pickers until each provider is implemented.
+  - Session bearer token is never placed in a URL; only one-time hashed handoff codes (2-min TTL) are used.
+- **Remaining Risks:**
+  - Live Google login has not been executed: requires real `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and an authorized redirect URI (`https://<host>/api/v2/studio/oauth/google/callback` or `GOOGLE_OAUTH_REDIRECT_URI`).
+  - Production `STUDIO_PUBLIC_URL` should be set if the app is served behind a proxy with a different public origin.
+  - Microsoft/LINE/Apple still show the local-dev mock picker; should be disabled or implemented before production.
+- **Hardware Verification Status:** Not applicable (software auth flow).
+- **Next Recommended Task:** Configure a real Google OAuth Web client in deployment env and run an end-to-end live Google sign-up/login check, then implement/disable non-Google mock providers for production.
+
+## 2026-12-22 — Barcode quality module-count accuracy & print preview width parity
+- **Task ID:** `WEB-BARCODE-QA-001`
+- **Scope:**
+  - Replaced the naive `len * 11 + 35` Code 128 module estimate in the web quality analyzer with the actual module count from `bwip-js` (scale 2, includes Code 93 check digit), so Code 128 auto-subset C digit runs (e.g. `SKU-10042` = 123 modules, not 134) report the true dots/module.
+  - Quality suggestions now pick an integer-dot width that fits inside the label (e.g. `30.78 mm → 2.000 dots/mod`) and only recommend 300 DPI when the resulting dots/module actually becomes crisp; explain why the vector editor preview can look fine while thermal output may wobble.
+  - Fixed `LabelSvgRenderer` 1D barcode rendering to use the same full-width `preserveAspectRatio="none"` and no horizontal padding as `LabelCanvas`; previously Print Preview and exact-DPI raster output rendered 1D bars small and centered instead of filling the barcode object width.
+  - Shared accurate 1D module count with `LabelCanvas` resize snapping; added regression test for the cafe label (`SKU-10042`, 42 mm, 50 mm label, 203/300 DPI).
+- **Files Changed:**
+  - `web/src/editor/printQualityAnalyzer.ts`
+  - `web/src/editor/LabelSvgRenderer.tsx`
+  - `web/src/editor/LabelCanvas.tsx`
+  - `web/test/smoke.test.mjs`
+  - `docs/PROGRESS.md`
+- **Test Commands & Actual Results:**
+  - `npm --prefix web test`: Exit 0 — **14 passed, 0 failed** (new test covers 123-module count, 2.73 dots/mod, fitting width suggestion, 300 DPI clean, 30.78 mm clean).
+  - `npm --prefix web run build`: Exit 0 — TypeScript + Vite build passed.
+  - Browser check (Chrome + local preview server): Print Preview `#ps-preview-svg` foreignObject barcode inner SVG now `preserveAspectRatio="none"` and fills the full barcode object width instead of rendering centered at ~1/4 width.
+- **Remaining Risks:**
+  - Physical print scan verification on real 203/300 DPI hardware still required (`PRT-006`); the existing sample document at 42 mm / 203 DPI intentionally remains a warning until resized to an integer-dot width or switched to 300 DPI.
+- **Hardware Verification Status:** Not verified on physical printer.
+- **Next Recommended Task:** Snap default seed/template barcode widths to valid integer-dot steps or prompt one-click fix from the quality warning.
+
+## 2026-12-22 — One-click barcode width recalculation for target DPI
+- **Task ID:** `WEB-BARCODE-QA-002`
+- **Scope:**
+  - Added `computeBarcodeDpiFit` / `buildBarcodeDpiFitPlan` in `printQualityAnalyzer.ts`: recalculates 1D barcode width to an exact integer dots/module for the active DPI (e.g. `SKU-10042` at 203 DPI: 42 mm → `30.78 mm` = 2 dots/mod, or `46.17 mm` = 3 dots/mod when it fits the label), keeping the object inside the right safe margin, skipping locked/already-crisp/2D barcodes.
+  - Added a one-click `คำนวณใหม่ให้เหมาะกับ {dpi} DPI` action in the bottom quality popover, Print Preview quality alert, and barcode Properties card; applies through the normal undoable command pipeline with a version summary.
+  - Embedded the calculated target width/dots-per-module preview in the action and clarified the warning suggestion wording (`300 DPI` vs. 203 DPI upper width overflow).
+- **Files Changed:**
+  - `web/src/editor/printQualityAnalyzer.ts`
+  - `web/src/App.tsx`
+  - `web/src/printing/PrintDialog.tsx`
+  - `web/src/editor/Inspector.tsx`
+  - `web/test/smoke.test.mjs`
+  - `docs/PROGRESS.md`
+- **Test Commands & Actual Results:**
+  - `npm --prefix web test`: Exit 0 — **15 passed, 0 failed** (added `buildBarcodeDpiFitPlan` regression test covering 30.78 mm fallback, 46.17 mm fit, already-crisp and 300 DPI no-op).
+  - `npm --prefix web run build`: Exit 0 — TypeScript + Vite build passed.
+  - Browser check (Chrome + local preview server): quality popover showed `คำนวณใหม่ให้เหมาะกับ 203 DPI (1 บาร์โค้ด)` → clicking changed barcode to `30.78 mm (2 dots/mod)`, bumped Rev 1 → Rev 2, and badge became `✓ 203 DPI OK` with `NON_INTEGER_BARCODE_DOT` gone.
+- **Remaining Risks:**
+  - Auto-fit only adjusts 1D barcode width; QR/DataMatrix and text/short-height warnings still require manual adjustment. Data-bound barcodes whose content length changes per row can still vary per row and need scan verification.
+  - Physical print scan verification on real 203/300 DPI hardware still required (`PRT-006`).
+- **Hardware Verification Status:** Not verified on physical printer.
+- **Next Recommended Task:** Optional auto-fit for 2D QR size and scan-verification flow on physical printer.
+
+## 2026-12-22 — Coarse version revisions with fine-grained undo
+- **Task ID:** `WEB-VERSIONING-CHECKPOINT-001`
+- **Scope:**
+  - Decoupled edit history from version snapshots: every edit still creates its own Undo/Redo step and immediate autosave, but no longer increments the document revision or creates a Version History entry.
+  - `applyLocalBrowser` no longer bumps `revision` per command; Undo/Redo preserve the current checkpoint revision while still restoring each fine-grained state.
+  - Added `bumpDocumentRevision()` and App `createCheckpoint()`; revision/version snapshots are now created only at major points: first Save / Save As / Draft Save, AI proposal apply, and manual Version History checkpoint.
+  - Removed checkpoint metadata from barcode DPI auto-fit and post-print serial start updates so those remain normal undoable edits.
+  - Added a “บันทึกเวอร์ชันนี้” button and explanatory copy in Version History modal.
+- **Files Changed:**
+  - `web/src/bridge.ts`
+  - `web/src/App.tsx`
+  - `web/src/editor/VersionHistoryModal.tsx`
+  - `docs/PROGRESS.md`
+- **Test Commands & Actual Results:**
+  - `npm --prefix web test`: Exit 0 — **15 passed, 0 failed**.
+  - `npm --prefix web run build`: Exit 0 — TypeScript + Vite build passed.
+  - Browser check (Chrome + local preview server): toggled grid setting twice → Rev stayed 6 and version count stayed 6; Undo restored the previous grid setting while Rev stayed 6; clicking “บันทึกเวอร์ชันนี้” incremented Rev 6 → 7 and appended a `Manual Checkpoint` version entry (count 6 → 7).
+- **Remaining Risks:**
+  - The Tauri path expects a `bump_document_revision` command in the native shell (the current repository only implements the browser bridge path).
+  - Restoring an older version still replaces the working document and clears Undo history; this is an explicit version restore rather than an undo.
+  - Legacy entries created by the previous per-edit behavior are not migrated/compacted automatically.
+- **Hardware Verification Status:** Not applicable (local document versioning).
+- **Next Recommended Task:** Optional cleanup of existing over-granular local version history and a Tauri backend parity check for checkpoint revisions.
+
+## 2026-12-22 — Browse local save folder for work files
+- **Task ID:** `WEB-SAVE-FOLDER-BROWSE-001`
+- **Scope:**
+  - Added local folder browsing for saving work files using File System Access API (`showDirectoryPicker`, read/write) via new `web/src/editor/localFolder.ts`.
+  - Save modal redesigned in a minimal ChatGPT-style dialog (`sa-backdrop` / `sa-modal`): filename field, segmented destination pills, and a single compact folder row with `เลือกโฟลเดอร์` / `เปลี่ยนโฟลเดอร์` and `ล้าง` actions — no explanatory cards or extra copy. Browser fallback message shown only when folder picking is unsupported.
+  - Selected folder handle is persisted in IndexedDB (`activelabel-fs.v1`) and restored on next launch; write permission is requested on explicit saves and silently skipped during autosave if permission is not granted.
+  - Save As and Save write the document JSON directly into the chosen folder before committing the version checkpoint; edits after saving autosave to the chosen folder; manual checkpoint and Draft save also write the file. Normal Save and Save As now respect the selected Local Workspace target for signed-in accounts instead of forcing Cloud Drive.
+  - Top autosave indicator shows the selected folder name (`Local · <folder>`).
+- **Files Changed:**
+  - `web/src/editor/localFolder.ts` (new)
+  - `web/src/App.tsx`
+  - `web/test/smoke.test.mjs`
+  - `docs/PROGRESS.md`
+- **Test Commands & Actual Results:**
+  - `npm --prefix web test`: Exit 0 — **16 passed, 0 failed** (added filename sanitization regression test).
+  - `npm --prefix web run build`: Exit 0 — TypeScript + Vite build passed.
+  - Browser check (Chrome + local preview server): Save As modal displayed `Local Workspace` destination with `เลือกโฟลเดอร์…`; selected a real folder and dialog showed the folder name + `จะบันทึกเป็น Shelf Price 60×40 (Copy) (Copy).json`; clicking `บันทึกเป็นไฟล์ใหม่` wrote a valid JSON file (title/revision/4 objects) to that folder; top pill updated to `บันทึกอัตโนมัติ (Local · activeLabelv2)`; `ใช้ค่าเริ่มต้น` cleared the stored folder and restored the default UI. Test file was removed afterward.
+- **Remaining Risks:**
+  - Directory browsing requires a Chromium-based browser (Chrome/Edge) with File System Access API; Firefox/Safari fall back to in-app Local Workspace storage only.
+  - File System permission can reset between browser sessions; autosave skips writes until the user re-grants permission via an explicit Save.
+  - Tauri native shell does not yet have a matching folder-picker bridge command.
+- **Hardware Verification Status:** Not applicable (local browser file storage).
+- **Next Recommended Task:** Add folder picker parity in Tauri (or wrap File System Access for desktop) and optional “Open from folder” browsing on the Start Screen.
+
+## 2026-12-22 — Clean print quality for all built-in templates
+- **Task ID:** `WEB-TEMPLATE-QUALITY-001`
+- **Scope:**
+  - Fixed built-in industry templates that opened with barcode/QR sharpness warnings (`NON_INTEGER_BARCODE_DOT` / `QR_TOO_SMALL`): snapped barcode widths and positions to integer-dot layouts for each template's DPI and enlarged the jewelry QR to a scannable size.
+    - `retail-50x25`: SKU barcode 44 mm → 46.17 mm at x=3 (3 dots/mod at 203 DPI).
+    - `retail-38x25`: barcode 34 mm → 28.45 mm at x=2 (3 dots/mod at 300 DPI).
+    - `wh-50x50`: barcode 68 mm → 72.57 mm at x=2 (integer dots/mod at 203 DPI).
+    - `jewel-55x12`: QR 9×9 mm → 10×10 mm at y=1.
+  - Updated the browser seed document barcode to the same crisp layout (x=3, width 46.17 mm at 203 DPI).
+  - Added a regression test asserting `analyzePrintQuality()` returns a clean report for all 17 built-in industry templates.
+- **Files Changed:**
+  - `web/src/editor/industryTemplates.ts`
+  - `web/src/bridge.ts`
+  - `web/test/smoke.test.mjs`
+  - `docs/PROGRESS.md`
+- **Test Commands & Actual Results:**
+  - `npm --prefix web test`: Exit 0 — **17 passed, 0 failed** (added “all built-in industry templates open with a clean print quality report”).
+  - `npm --prefix web run build`: Exit 0 — TypeScript + Vite build passed.
+  - Browser check (Chrome + local preview server): opened all 17 template cards from the Templates screen; every one displayed `✓ <DPI> DPI OK` with no sharpness warning badge (including previously failing Retail Price 50×25 and Cosmetics Tag 38×25).
+- **Remaining Risks:**
+  - Existing working documents already saved or persisted with old barcode widths keep their original layout; users can apply the one-click DPI auto-fit or re-open the updated template.
+  - Physical print/scan verification on real 203/300 DPI hardware still required (`PRT-006`).
+- **Hardware Verification Status:** Not verified on physical printer.
+- **Next Recommended Task:** Add scan-verification flow on physical printer for the updated template set.

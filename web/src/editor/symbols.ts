@@ -35,6 +35,22 @@ function escapeXmlAttr(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+/**
+ * Official Thai Industrial Standards Institute (TISI / สมอ. / มอก.) emblem.
+ * Exact 6-part vector paths from Wikimedia Commons (ไฟล์:มอก.svg).
+ */
+export function buildThaiTisSvg(): string {
+  const paths = [
+    'M1170 3510c-2,-1 -3,-2 -4,-3 -54,-53 -107,-106 -160,-159 -14,-14 -27,-28 -41,-42 -8,-7 -8,-7 1,-13 7,-4 14,-8 20,-13 13,-10 24,-20 33,-33 6,-10 12,-21 15,-32 3,-8 7,-15 7,-24 0,-2 1,-4 1,-7 1,-7 3,-14 3,-21 1,-9 0,-17 0,-26 0,-550 0,-1099 0,-1649 0,-5 0,-11 0,-16 0,-5 -1,-9 -3,-14 -1,-6 -3,-12 -5,-18 -5,-14 -12,-26 -22,-37 -8,-9 -17,-17 -26,-25 -8,-6 -17,-11 -26,-16 -2,-1 -4,-3 -7,-5 2,-2 3,-4 4,-5 68,-68 135,-135 202,-202 0,0 1,-1 1,-1 5,-4 6,-4 10,0 9,8 17,17 26,26 56,56 112,112 168,168 3,3 6,5 9,9 -4,2 -7,4 -10,6 -6,3 -13,5 -18,9 -7,4 -14,9 -21,14 -7,5 -14,11 -19,18 -7,9 -14,18 -18,29 -2,5 -6,10 -7,15 -2,10 -7,20 -7,31 0,161 0,322 0,484 0,100 0,201 0,301 0,112 0,223 1,335 0,49 0,98 0,148 0,135 0,271 0,407 0,4 1,8 1,13 1,8 2,17 3,26 1,4 2,8 3,12 0,3 1,5 1,7 1,4 2,8 3,12 2,5 4,10 6,15 9,22 22,41 42,54 9,5 18,9 27,13 2,1 4,1 7,2 3,1 4,3 2,6 -1,2 -3,3 -5,5 -49,49 -99,99 -148,148 -15,14 -29,29 -44,44 -1,1 -3,2 -5,4z',
+    'M2029 2221c5,0 10,-2 14,-3 3,0 5,0 7,-1 4,-1 7,-1 9,-2 6,-2 11,-4 17,-7 17,-7 31,-18 42,-33 7,-10 12,-20 16,-30 3,-7 5,-14 6,-21 2,-4 4,-5 7,-2 5,4 10,9 14,14 60,59 120,119 179,179 5,5 5,6 0,11 -39,39 -77,78 -116,117l-680 677c-39,39 -78,78 -117,117 -3,2 -5,5 -8,8 -3,3 -6,3 -10,1 -6,-2 -12,-4 -17,-7 -11,-5 -19,-12 -26,-21 -7,-8 -12,-17 -16,-27 -4,-10 -6,-21 -6,-32 1,-6 0,-12 0,-18 0,-76 0,-152 0,-228 0,-1 0,-1 0,-1 0,-10 1,-10 10,-6 6,3 12,7 20,6 1,0 1,0 2,0 13,5 24,0 33,-8l357 -356c10,-12 16,-25 15,-41 0,-8 -3,-14 -6,-20 -6,-12 -15,-20 -27,-26 -13,-6 -26,-8 -40,-8 -117,0 -235,0 -352,0 -1,0 -2,0 -2,0 -9,0 -10,-1 -10,-9 0,-71 0,-142 0,-213 0,-2 0,-3 1,-5 0,-2 1,-4 4,-4 2,0 5,0 7,0l673 -1z',
+    'M1695 2150c2,-1 5,-3 7,-4 9,-6 17,-13 23,-23 5,-10 8,-21 6,-32 -1,-5 -3,-10 -5,-15 -5,-8 -9,-16 -16,-23 -98,-98 -196,-196 -295,-294 -8,-8 -18,-13 -28,-18 -2,-1 -4,-1 -6,-1 -5,0 -9,0 -13,0 -6,0 -11,0 -16,3 -5,3 -7,1 -8,-5 0,-3 0,-6 0,-9 0,-77 0,-154 1,-231 0,-9 -1,-18 0,-26 1,-10 6,-18 10,-26 8,-16 22,-27 38,-36 9,-5 19,-7 29,-8 3,0 5,1 8,2 2,1 3,3 5,5 30,30 60,61 91,92 23,23 45,45 68,68 29,29 58,58 87,88 45,45 90,89 135,134 45,46 90,91 135,137 44,44 88,89 133,134 4,4 6,8 6,14 0,11 -4,21 -8,31 -4,12 -13,22 -23,29 -4,3 -10,6 -15,8 -19,7 -38,9 -58,9 -94,0 -189,0 -284,0 -2,0 -5,1 -7,-3z',
+    'M188 2137c2,6 4,11 6,16 7,17 18,30 32,40 10,7 19,13 30,18 7,2 14,4 22,6 0,0 2,0 2,1 10,4 20,3 30,3 219,0 439,0 659,0 12,0 12,0 12,12 0,69 0,137 0,205 0,13 0,13 -13,13 -215,0 -430,0 -645,0 -10,0 -20,1 -31,2 -3,0 -6,2 -10,2 -1,1 -2,2 -4,2 -15,2 -28,8 -41,17 -10,6 -19,15 -24,26 -3,4 -5,9 -8,14 -1,2 -1,4 -1,7 -1,2 -1,4 -2,7 -2,2 -4,2 -6,1 -1,-1 -2,-2 -3,-3 -64,-64 -129,-129 -193,-193 -1,-1 -3,-3 -5,-5 63,-63 126,-125 188,-187 1,-1 3,-2 5,-4z',
+    'M610 2152c-4,1 -7,1 -10,1 -31,0 -62,0 -93,0 -57,0 -113,0 -170,0 -10,0 -20,-2 -30,-3 -1,-1 -3,-1 -5,-1 -18,-2 -30,-13 -38,-28 -3,-7 -6,-15 -9,-22 -2,-7 -3,-13 -5,-20 -1,-4 0,-7 3,-10 8,-8 16,-16 24,-24l626 -626c7,-7 12,-7 21,-4 9,3 17,6 24,11 12,8 19,18 24,29 3,7 6,15 8,22 1,3 1,5 1,8 0,85 0,171 0,256 0,8 -1,9 -9,7 -9,-2 -18,-2 -27,0 -9,2 -16,8 -23,14l-323 330c-17,18 5,53 11,60z',
+    'M980 2899c0,3 1,6 1,8 0,89 0,179 0,268 0,4 -1,9 -3,13 -2,6 -3,12 -6,18 -7,16 -18,29 -33,38 -4,2 -9,5 -13,7 -7,3 -15,1 -20,-4 -65,-65 -130,-130 -195,-195 -42,-42 -83,-83 -124,-125 -46,-47 -92,-93 -138,-140 -52,-52 -103,-104 -155,-156 -13,-13 -25,-25 -38,-38 -5,-5 -8,-10 -7,-16 1,-6 0,-11 1,-16 2,-9 5,-16 11,-23 8,-9 18,-16 31,-17 0,0 0,0 1,0 11,-6 23,-4 35,-4 47,1 94,0 141,0 46,0 92,0 138,0 4,0 7,0 10,0 4,0 5,2 4,5 -1,1 -1,2 -2,3 -3,6 -7,12 -10,18 0,2 -1,4 -1,6 0,5 0,10 0,15 0,8 4,15 8,21 13,19 29,35 45,51 75,74 150,149 225,224 11,12 23,24 35,35 10,10 23,14 37,11 7,-1 14,-4 22,-7z',
+  ];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 1145 2348 2363">${paths.map((d) => `<path fill="#111827" d="${d}"/>`).join('')}</svg>`;
+}
+
 export function buildThaiFdaSvg(fdaNumber: string): string {
   const safeNum = fdaNumber.slice(0, 24);
   const escaped = escapeXmlAttr(safeNum);
@@ -63,7 +79,274 @@ export function extractThaiFdaNumber(dataUrl: string): string | null {
   }
 }
 
+export type ThaiGdaStyle = 'canister' | 'pill' | 'pill-split' | 'compact-bar';
+
+export const THAI_GDA_STYLES: { value: ThaiGdaStyle; label: string }[] = [
+  { value: 'canister', label: 'กระป๋อง อย. (ของจริง)' },
+  { value: 'pill', label: 'แคปซูล (2 ส่วน)' },
+  { value: 'pill-split', label: 'แคปซูล (3 ส่วน)' },
+  { value: 'compact-bar', label: 'ตารางกะทัดรัด' },
+];
+
+export interface ThaiGdaValues {
+  style?: ThaiGdaStyle;
+  servingUnit?: string;
+  splitTimes?: number;
+  energyKcal: number;
+  sugarG: number;
+  fatG: number;
+  sodiumMg: number;
+  energyPct?: number;
+  sugarPct?: number;
+  fatPct?: number;
+  sodiumPct?: number;
+}
+
+export const DEFAULT_THAI_GDA: ThaiGdaValues = {
+  style: 'canister',
+  servingUnit: 'ซอง',
+  splitTimes: 2,
+  energyKcal: 160,
+  sugarG: 14,
+  fatG: 7,
+  sodiumMg: 180,
+};
+
+export function extractThaiGdaValues(dataUrl: string): ThaiGdaValues | null {
+  if (!dataUrl.startsWith('data:image/svg+xml;base64,')) return null;
+  try {
+    const b64 = dataUrl.slice('data:image/svg+xml;base64,'.length);
+    const svg = decodeURIComponent(escape(atob(b64)));
+    const m = svg.match(/data-gda-json="([^"]*)"/);
+    if (!m) return null;
+    const raw = m[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    const parsed = JSON.parse(raw) as ThaiGdaValues;
+    return {
+      style: parsed.style || 'canister',
+      servingUnit: parsed.servingUnit || 'ซอง',
+      splitTimes: parsed.splitTimes || 1,
+      energyKcal: Number(parsed.energyKcal) || 0,
+      sugarG: Number(parsed.sugarG) || 0,
+      fatG: Number(parsed.fatG) || 0,
+      sodiumMg: Number(parsed.sodiumMg) || 0,
+      ...(typeof parsed.energyPct === 'number' ? { energyPct: parsed.energyPct } : {}),
+      ...(typeof parsed.sugarPct === 'number' ? { sugarPct: parsed.sugarPct } : {}),
+      ...(typeof parsed.fatPct === 'number' ? { fatPct: parsed.fatPct } : {}),
+      ...(typeof parsed.sodiumPct === 'number' ? { sodiumPct: parsed.sodiumPct } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+let _measureCtx: CanvasRenderingContext2D | null | undefined;
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (_measureCtx !== undefined) return _measureCtx;
+  if (typeof document === 'undefined') {
+    _measureCtx = null;
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  _measureCtx = canvas.getContext('2d');
+  return _measureCtx;
+}
+
+function fitSvgTextSize(
+  text: string,
+  fontFamily: string,
+  fontWeight: number,
+  baseSize: number,
+  maxWidth: number,
+  maxAscent?: number,
+): number {
+  const ctx = getMeasureCtx();
+  if (!ctx) {
+    const estWidth = Math.max(1, text.length) * baseSize * 0.52;
+    return estWidth > maxWidth ? Math.max(3, Number((baseSize * (maxWidth / estWidth)).toFixed(2))) : baseSize;
+  }
+  ctx.font = `${fontWeight} ${baseSize}px ${fontFamily}`;
+  const m = ctx.measureText(text);
+  let size = baseSize;
+  if (m.width > maxWidth && m.width > 0) {
+    size = size * (maxWidth / m.width);
+  }
+  if (maxAscent && m.actualBoundingBoxAscent > 0) {
+    const scaledAscent = m.actualBoundingBoxAscent * (size / baseSize);
+    if (scaledAscent > maxAscent) {
+      size = size * (maxAscent / scaledAscent);
+    }
+  }
+  return Math.max(2.8, Number(size.toFixed(2)));
+}
+
+/**
+ * Builds the inner SVG markup for the Thai FDA GDA ("หวาน มัน เค็ม") 4-column
+ * nutrition summary (viewBox 0 0 176 88). Used directly by native SVG renderers
+ * (LabelCanvas / LabelSvgRenderer) as well as thumbnail data URLs.
+ */
+export function buildThaiGdaInnerSvg(values: ThaiGdaValues, fontName?: string): string {
+  const style: ThaiGdaStyle = values.style || 'canister';
+  const servingUnit = values.servingUnit || 'ซอง';
+  const splitTimes = values.splitTimes && values.splitTimes > 1 ? values.splitTimes : 1;
+  const unit = escapeXmlAttr(servingUnit);
+  const hasSplit = splitTimes > 1;
+  const pct = (val: number, max: number, override?: number) =>
+    `*${typeof override === 'number' && Number.isFinite(override) ? Math.max(0, Math.round(override)) : Math.round((val / max) * 100)}%`;
+
+  const cols = [
+    { label: 'พลังงาน', val: String(values.energyKcal), unit: 'กิโลแคลอรี', pct: pct(values.energyKcal, 2000, values.energyPct), x: 2 },
+    { label: 'น้ำตาล', val: String(values.sugarG), unit: 'กรัม', pct: pct(values.sugarG, 65, values.sugarPct), x: 46 },
+    { label: 'ไขมัน', val: String(values.fatG), unit: 'กรัม', pct: pct(values.fatG, 65, values.fatPct), x: 90 },
+    { label: 'โซเดียม', val: String(values.sodiumMg), unit: 'มิลลิกรัม', pct: pct(values.sodiumMg, 2000, values.sodiumPct), x: 134 },
+  ];
+
+  const safeFont = escapeXmlAttr((fontName || 'Noto Sans Thai').replace(/['"]/g, '').trim() || 'Noto Sans Thai');
+  const fontFamily = `${safeFont}, Noto Sans Thai, Noto Sans, Arial, sans-serif`;
+  const hdrLine1Text = `คุณค่าทางโภชนาการต่อ 1 ${servingUnit}`;
+  const hdrLine2Text = `ควรแบ่งกิน ${splitTimes} ครั้ง`;
+  const hdr1Size = fitSvgTextSize(hdrLine1Text, fontFamily, 600, hasSplit ? 8.8 : 9.4, 174);
+  const hdr2Size = fitSvgTextSize(hdrLine2Text, fontFamily, 500, 8.2, 174);
+  const header = hasSplit
+    ? `<text x="88" y="7.4" text-anchor="middle" font-family="${fontFamily}" font-size="${hdr1Size}" font-weight="600" fill="#111827">คุณค่าทางโภชนาการต่อ 1 ${unit}</text>` +
+      `<text x="88" y="16" text-anchor="middle" font-family="${fontFamily}" font-size="${hdr2Size}" font-weight="500" fill="#111827">${hdrLine2Text}</text>`
+    : `<text x="88" y="14" text-anchor="middle" font-family="${fontFamily}" font-size="${hdr1Size}" font-weight="600" fill="#111827">คุณค่าทางโภชนาการต่อ 1 ${unit}</text>`;
+
+  // Uniform font sizes across all 4 columns (ample lid clearance so น้ำตาล doesn't shrink)
+  const uniformLidFs = Math.min(
+    ...cols.map((c) => fitSvgTextSize(c.label, fontFamily, 600, 7.4, 37, 8.8)),
+  );
+  const uniformValFs = Math.min(
+    ...cols.map((c) => fitSvgTextSize(c.val, fontFamily, 700, 15.0, 39)),
+  );
+  const uniformUnitFs = Math.min(
+    ...cols.map((c) => fitSvgTextSize(c.unit, fontFamily, 500, 7.4, 39.5)),
+  );
+  const uniformPctFs = Math.min(
+    ...cols.map((c) => fitSvgTextSize(c.pct, fontFamily, 600, 10.6, 36)),
+  );
+
+  const canisters = cols
+    .map((c, idx) => {
+      const cx = c.x + 20;
+      if (style === 'canister') {
+        const x0 = 2 + idx * 43;
+        const x1 = x0 + 43;
+        const cxCan = x0 + 21.5;
+        const canBody = `M${x0} 31 A21.5 12.2 0 0 1 ${x1} 31 L${x1} 67.5 A21.5 9 0 0 1 ${x0} 67.5 Z`;
+        return [
+          `<path d="${canBody}" fill="#ffffff" stroke="#111827" stroke-width="1.05" stroke-linejoin="round"/>`,
+          `<line x1="${x0}" y1="31" x2="${x1}" y2="31" stroke="#111827" stroke-width="1"/>`,
+          `<ellipse cx="${cxCan}" cy="67.5" rx="21.5" ry="9" fill="#ffffff" stroke="#111827" stroke-width="1.05"/>`,
+          `<text x="${cxCan}" y="28.4" text-anchor="middle" font-family="${fontFamily}" font-size="${uniformLidFs}" font-weight="600" fill="#111827">${c.label}</text>`,
+          `<text x="${cxCan}" y="46.2" text-anchor="middle" font-family="${fontFamily}" font-size="${uniformValFs}" font-weight="700" fill="#111827">${c.val}</text>`,
+          `<text x="${cxCan}" y="55.2" text-anchor="middle" font-family="${fontFamily}" font-size="${uniformUnitFs}" font-weight="500" fill="#111827">${c.unit}</text>`,
+          `<text x="${cxCan}" y="70.6" text-anchor="middle" font-family="${fontFamily}" font-size="${uniformPctFs}" font-weight="600" fill="#111827">${c.pct}</text>`,
+        ].join('');
+      }
+      const lblFs = uniformLidFs;
+      const valFs = uniformValFs;
+      const unitFs = uniformUnitFs;
+      const pctFs = uniformPctFs;
+      if (style === 'pill-split') {
+        return [
+          `<rect x="${c.x}" y="19" width="40" height="58" rx="20" fill="#ffffff" stroke="#111827" stroke-width="1.15"/>`,
+          `<line x1="${c.x + 2.5}" y1="32.5" x2="${c.x + 37.5}" y2="32.5" stroke="#111827" stroke-width="0.95"/>`,
+          `<line x1="${c.x + 0.5}" y1="58" x2="${c.x + 39.5}" y2="58" stroke="#111827" stroke-width="1"/>`,
+          `<text x="${cx}" y="29" text-anchor="middle" font-family="${fontFamily}" font-size="${lblFs}" font-weight="600" fill="#111827">${c.label}</text>`,
+          `<text x="${cx}" y="45.5" text-anchor="middle" font-family="${fontFamily}" font-size="${valFs}" font-weight="700" fill="#111827">${c.val}</text>`,
+          `<text x="${cx}" y="54.2" text-anchor="middle" font-family="${fontFamily}" font-size="${unitFs}" font-weight="500" fill="#111827">${c.unit}</text>`,
+          `<text x="${cx}" y="70.2" text-anchor="middle" font-family="${fontFamily}" font-size="${pctFs}" font-weight="600" fill="#111827">${c.pct}</text>`,
+        ].join('');
+      }
+      if (style === 'compact-bar') {
+        return [
+          `<rect x="${c.x}" y="20" width="40" height="56" rx="3" fill="#ffffff" stroke="#111827" stroke-width="1.1"/>`,
+          `<rect x="${c.x}" y="20" width="40" height="12.5" rx="2" fill="#111827"/>`,
+          `<line x1="${c.x}" y1="58" x2="${c.x + 40}" y2="58" stroke="#111827" stroke-width="0.95"/>`,
+          `<text x="${cx}" y="29" text-anchor="middle" font-family="${fontFamily}" font-size="${lblFs}" font-weight="600" fill="#ffffff">${c.label}</text>`,
+          `<text x="${cx}" y="45.5" text-anchor="middle" font-family="${fontFamily}" font-size="${valFs}" font-weight="700" fill="#111827">${c.val}</text>`,
+          `<text x="${cx}" y="54.2" text-anchor="middle" font-family="${fontFamily}" font-size="${unitFs}" font-weight="500" fill="#111827">${c.unit}</text>`,
+          `<text x="${cx}" y="70" text-anchor="middle" font-family="${fontFamily}" font-size="${pctFs}" font-weight="600" fill="#111827">${c.pct}</text>`,
+        ].join('');
+      }
+      return [
+        `<rect x="${c.x}" y="19" width="40" height="58" rx="20" fill="#ffffff" stroke="#111827" stroke-width="1.15"/>`,
+        `<line x1="${c.x + 0.5}" y1="58" x2="${c.x + 39.5}" y2="58" stroke="#111827" stroke-width="1"/>`,
+        `<text x="${cx}" y="31" text-anchor="middle" font-family="${fontFamily}" font-size="${lblFs}" font-weight="600" fill="#111827">${c.label}</text>`,
+        `<text x="${cx}" y="45" text-anchor="middle" font-family="${fontFamily}" font-size="${valFs}" font-weight="700" fill="#111827">${c.val}</text>`,
+        `<text x="${cx}" y="54" text-anchor="middle" font-family="${fontFamily}" font-size="${unitFs}" font-weight="500" fill="#111827">${c.unit}</text>`,
+        `<text x="${cx}" y="70.2" text-anchor="middle" font-family="${fontFamily}" font-size="${pctFs}" font-weight="600" fill="#111827">${c.pct}</text>`,
+      ].join('');
+    })
+    .join('');
+
+  const footText = '*คิดเป็นร้อยละของปริมาณสูงสุดที่บริโภคได้ต่อวัน';
+  const footFs = fitSvgTextSize(footText, fontFamily, 500, 7.6, 174);
+
+  return (
+    header +
+    canisters +
+    `<text x="88" y="85" text-anchor="middle" font-family="${fontFamily}" font-size="${footFs}" font-weight="500" fill="#111827">${footText}</text>`
+  );
+}
+
+export function buildThaiGdaSvg(values: ThaiGdaValues): string {
+  const style: ThaiGdaStyle = values.style || 'canister';
+  const servingUnit = values.servingUnit || 'ซอง';
+  const splitTimes = values.splitTimes && values.splitTimes > 1 ? values.splitTimes : 1;
+  const payload = escapeXmlAttr(
+    JSON.stringify({
+      style,
+      servingUnit,
+      splitTimes,
+      energyKcal: values.energyKcal,
+      sugarG: values.sugarG,
+      fatG: values.fatG,
+      sodiumMg: values.sodiumMg,
+      ...(typeof values.energyPct === 'number' ? { energyPct: values.energyPct } : {}),
+      ...(typeof values.sugarPct === 'number' ? { sugarPct: values.sugarPct } : {}),
+      ...(typeof values.fatPct === 'number' ? { fatPct: values.fatPct } : {}),
+      ...(typeof values.sodiumPct === 'number' ? { sodiumPct: values.sodiumPct } : {}),
+    }),
+  );
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 88" data-gda-json="${payload}">${buildThaiGdaInnerSvg(values)}</svg>`;
+}
+
 export const LABEL_SYMBOLS: LabelSymbol[] = [
+  {
+    id: 'thai-tis',
+    name: 'Thai TIS (สมอ. / มอก.)',
+    category: 'compliance',
+    svg: buildThaiTisSvg(),
+  },
+  {
+    id: 'thai-gda-canister',
+    name: 'GDA กระป๋อง อย. (ของจริง)',
+    category: 'compliance',
+    svg: buildThaiGdaSvg({ style: 'canister', servingUnit: 'ซอง', splitTimes: 2, energyKcal: 160, sugarG: 14, fatG: 7, sodiumMg: 180 }),
+  },
+  {
+    id: 'thai-gda-pill',
+    name: 'GDA แคปซูล (2 ส่วน)',
+    category: 'compliance',
+    svg: buildThaiGdaSvg({ style: 'pill', servingUnit: 'ซอง', splitTimes: 2, energyKcal: 160, sugarG: 14, fatG: 7, sodiumMg: 180 }),
+  },
+  {
+    id: 'thai-gda-pill-split',
+    name: 'GDA แคปซูล (3 ส่วน)',
+    category: 'compliance',
+    svg: buildThaiGdaSvg({ style: 'pill-split', servingUnit: 'ซอง', splitTimes: 2, energyKcal: 160, sugarG: 14, fatG: 7, sodiumMg: 180 }),
+  },
+  {
+    id: 'thai-gda-compact',
+    name: 'GDA ตารางกะทัดรัด',
+    category: 'compliance',
+    svg: buildThaiGdaSvg({ style: 'compact-bar', servingUnit: 'ซอง', splitTimes: 2, energyKcal: 160, sugarG: 14, fatG: 7, sodiumMg: 180 }),
+  },
   // 1. Shipping & Logistics (ISO 780)
   {
     id: 'fragile',

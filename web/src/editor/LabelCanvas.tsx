@@ -1,7 +1,13 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import bwipjs from 'bwip-js/browser';
 import { getAnchorMeta, computeAutoHriFontMm, unitFactorMm } from './anchorUtils';
-import { analyzePrintQuality, type QualityIssue } from './printQualityAnalyzer';
+import {
+  isRetailBarcodeSymbology,
+  renderRetailBarcodeSvgParts,
+  renderStandardBarcodeSvg,
+} from './barcodeSvg';
+import { buildThaiGdaInnerSvg, DEFAULT_THAI_GDA } from './symbols';
+import { analyzePrintQuality, getLineBarcodeModules, type QualityIssue } from './printQualityAnalyzer';
 import type { Command, LabelDocument, LabelObject, PendingPlacement } from '../types';
 
 interface LabelCanvasProps {
@@ -14,6 +20,8 @@ interface LabelCanvasProps {
   onSelect: (id: string | null) => void;
   onOpenProperties: (id: string) => void;
   onOpenSize: () => void;
+  onObjectContextMenu?: (id: string, clientX: number, clientY: number) => void;
+  onCanvasContextMenu?: (clientX: number, clientY: number, mmX: number, mmY: number) => void;
   onCursorMove?: (pos: { x: number; y: number } | null) => void;
   onPlacePending?: (x: number, y: number) => void;
   onCommitCommands: (commands: Command[]) => void;
@@ -33,6 +41,11 @@ const HANDLES: { pos: HandlePos; hx: number; hy: number; cursor: string }[] = [
 ];
 
 function getBarcodeModuleCount(obj: LabelObject): number {
+  const sym = (obj.symbology || 'code128').toLowerCase();
+  if (sym !== 'qrcode' && sym !== 'datamatrix') {
+    const actual = getLineBarcodeModules(sym, obj.content || 'SAMPLE');
+    if (actual) return actual;
+  }
   try {
     const svg = bwipjs.toSVG({
       bcid: obj.symbology,
@@ -71,24 +84,7 @@ function snapBarcodeStep(obj: LabelObject, targetWidthMm: number, dpi: number) {
 }
 
 function renderBarcodeSvg(obj: LabelObject): string | null {
-  try {
-    const is2d = obj.symbology === 'qrcode' || obj.symbology === 'datamatrix';
-    const rawSvg = bwipjs.toSVG({
-      bcid: obj.symbology,
-      text: obj.content || 'SAMPLE',
-      scale: 2,
-      includetext: false,
-      ...(is2d ? { paddingwidth: 2, paddingheight: 2 } : { height: 10 }),
-      ...(obj.symbology === 'code93' ? { includecheck: true } : {}),
-    });
-    const par = is2d ? 'xMidYMid meet' : 'none';
-    return rawSvg.replace(
-      '<svg ',
-      `<svg shape-rendering="crispEdges" style="width:100%;height:100%;display:block" preserveAspectRatio="${par}" `,
-    );
-  } catch {
-    return null;
-  }
+  return renderStandardBarcodeSvg(obj.symbology, obj.content || 'SAMPLE');
 }
 
 export const LabelCanvas: React.FC<LabelCanvasProps> = ({
@@ -101,6 +97,8 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
   onSelect,
   onOpenProperties,
   onOpenSize,
+  onObjectContextMenu,
+  onCanvasContextMenu,
   onCursorMove,
   onPlacePending,
   onCommitCommands,
@@ -163,9 +161,10 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
       if (!id) return;
       try {
         const bbox = el.getBBox();
+        const topPad = bbox.y < 0 ? Math.abs(bbox.y) : 0;
         next[id] = {
           w: Number(Math.max(1.5, bbox.width + 0.4).toFixed(2)),
-          h: Number(Math.max(1.5, bbox.height + 0.2).toFixed(2)),
+          h: Number(Math.max(1.5, bbox.y + bbox.height + topPad).toFixed(2)),
         };
       } catch {
         // Ignore unrendered text measurement errors
@@ -225,6 +224,7 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
     e.stopPropagation();
     if (isPreview || obj.locked) return;
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    const eff = getEffectiveSize(obj);
     setInteraction({
       mode: pos,
       id: obj.id,
@@ -232,12 +232,12 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
       startClientY: e.clientY,
       origX: obj.x,
       origY: obj.y,
-      origW: obj.width,
-      origH: obj.height,
+      origW: eff.w,
+      origH: eff.h,
       curX: obj.x,
       curY: obj.y,
-      curW: obj.width,
-      curH: obj.height,
+      curW: eff.w,
+      curH: eff.h,
     });
   };
 
@@ -442,6 +442,10 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                 .scalePct,
             }
           : {};
+      const textResizeUpdate =
+        activeObj?.kind === 'text' && interaction.mode !== 'move' && activeObj.autoSize !== false
+          ? { autoSize: false }
+          : {};
       onCommitCommands([
         {
           op: 'update',
@@ -452,6 +456,7 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
             width: interaction.curW,
             height: interaction.curH,
             ...barcodeScaleUpdate,
+            ...textResizeUpdate,
           },
         },
       ]);
@@ -507,7 +512,25 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
   const handleHalfMm = 3.5 / scalePxPerMm;
 
   return (
-    <div className="workspace" onPointerDown={() => onSelect(null)}>
+    <div
+      className="workspace"
+      onPointerDown={() => onSelect(null)}
+      onContextMenu={(e) => {
+        if (isPreview) return;
+        e.preventDefault();
+        const svgEl = svgRef.current;
+        if (svgEl) {
+          const rect = svgEl.getBoundingClientRect();
+          const mx = Number(((e.clientX - rect.left) / scalePxPerMm).toFixed(2));
+          const my = Number(((e.clientY - rect.top) / scalePxPerMm).toFixed(2));
+          onSelect(null);
+          onCanvasContextMenu?.(e.clientX, e.clientY, mx, my);
+        } else {
+          onSelect(null);
+          onCanvasContextMenu?.(e.clientX, e.clientY, 4, 4);
+        }
+      }}
+    >
       {isPreview && (
         <div className="preview-pill">
           กำลังแสดง AI Proposal Preview — กด Apply เพื่อบันทึกหรือ Reject เพื่อยกเลิก
@@ -656,6 +679,13 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                     e.stopPropagation();
                     onOpenProperties(obj.id);
                   }}
+                  onContextMenu={(e) => {
+                    if (isPreview) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSelect(obj.id);
+                    onObjectContextMenu?.(obj.id, e.clientX, e.clientY);
+                  }}
                   style={{
                     cursor: pendingPlacement
                       ? 'crosshair'
@@ -669,20 +699,26 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                 >
                   {obj.kind === 'text' && (
                     <>
-                      <rect width={w} height={h} fill="transparent" />
+                      <rect
+                        width={w}
+                        height={h}
+                        rx={obj.inverted ? 0.6 : 0}
+                        fill={obj.inverted ? '#111827' : 'transparent'}
+                      />
                       {obj.autoSize === false ? (
                         <foreignObject width={w * 10} height={h * 10} transform="scale(0.1)">
                           <div
                             style={{
                               width: '100%',
                               height: '100%',
+                              padding: obj.inverted ? '7px 10px' : '4px 3px',
                               fontSize: `${obj.fontSize * 10}px`,
-                              lineHeight: 1.15,
+                              lineHeight: 1.38,
                               fontWeight: obj.bold ? 700 : 400,
                               fontStyle: obj.italic ? 'italic' : 'normal',
                               textDecoration: obj.underline ? 'underline' : 'none',
                               fontFamily: obj.fontName || 'Noto Sans, sans-serif',
-                              color: '#202124',
+                              color: obj.inverted ? '#ffffff' : '#202124',
                               textAlign: obj.textAlign ?? 'left',
                               whiteSpace: obj.wordWrap ? 'pre-wrap' : 'pre',
                               overflowWrap: obj.wordWrap ? 'break-word' : 'normal',
@@ -697,14 +733,18 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                       ) : (
                         <text
                           data-autosize-id={obj.id}
-                          x={0}
-                          y={obj.fontSize * 0.85}
+                          x={obj.inverted ? 1.2 : 0}
+                          y={
+                            obj.inverted
+                              ? obj.fontSize * 1.08 + Math.max(0, (h - obj.fontSize * 1.45) / 2)
+                              : obj.fontSize * 1.08
+                          }
                           fontSize={obj.fontSize}
                           fontWeight={obj.bold ? 700 : 400}
                           fontStyle={obj.italic ? 'italic' : 'normal'}
                           textDecoration={obj.underline ? 'underline' : 'none'}
                           fontFamily={obj.fontName || 'Noto Sans, sans-serif'}
-                          fill="#202124"
+                          fill={obj.inverted ? '#ffffff' : '#202124'}
                         >
                           {obj.content}
                         </text>
@@ -744,6 +784,20 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                     />
                   )}
 
+                  {obj.kind === 'gda' && (
+                    <svg
+                      x={0}
+                      y={0}
+                      width={w}
+                      height={h}
+                      viewBox="0 0 176 88"
+                      preserveAspectRatio="xMidYMid meet"
+                      dangerouslySetInnerHTML={{
+                        __html: buildThaiGdaInnerSvg(obj.gda || DEFAULT_THAI_GDA, obj.fontName),
+                      }}
+                    />
+                  )}
+
                   {obj.locked && !isPreview && (() => {
                     const s = 14 / scalePxPerMm;
                     const bx = Math.max(0, w - s * 0.75);
@@ -777,9 +831,33 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                   })()}
 
                   {obj.kind === 'barcode' && (() => {
-                    const is2d = obj.symbology === 'qrcode' || obj.symbology === 'datamatrix';
+                    const is2d =
+                      obj.symbology === 'qrcode' ||
+                      obj.symbology === 'datamatrix' ||
+                      obj.symbology === 'pdf417';
                     const showHri = !is2d && obj.showHumanReadable !== false;
                     const hriText = obj.content || 'SAMPLE';
+                    const retailParts =
+                      showHri && isRetailBarcodeSymbology(obj.symbology)
+                        ? renderRetailBarcodeSvgParts(obj.symbology, hriText, w, h)
+                        : null;
+                    if (retailParts) {
+                      return (
+                        <>
+                          <rect width={w} height={h} fill="#ffffff" />
+                          <svg
+                            x={0}
+                            y={0}
+                            width={w}
+                            height={h}
+                            viewBox={retailParts.viewBox}
+                            preserveAspectRatio="none"
+                            overflow="visible"
+                            dangerouslySetInnerHTML={{ __html: retailParts.innerHtml }}
+                          />
+                        </>
+                      );
+                    }
                     const hriFontMm = showHri
                       ? obj.hriFontSize && obj.hriFontSize > 0
                         ? obj.hriFontSize
@@ -893,7 +971,6 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                       />
                       {!obj.locked &&
                         !isPreview &&
-                        !(obj.kind === 'text' && obj.autoSize !== false) &&
                         HANDLES.map((hd) => (
                           <rect
                             key={hd.pos}
@@ -1034,7 +1111,7 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                         strokeDasharray={`${4 / scalePxPerMm} ${2.5 / scalePxPerMm}`}
                       />
                       <g
-                        transform={`translate(${x + w} ${y})`}
+                        transform={`translate(${x + w - (selectedId === obj.id ? 10 / scalePxPerMm : 0)} ${y - (selectedId === obj.id ? 10 / scalePxPerMm : 0)})`}
                         style={{ pointerEvents: 'auto', cursor: 'pointer' }}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1103,6 +1180,19 @@ export const LabelCanvas: React.FC<LabelCanvasProps> = ({
                 transform={`translate(${ghostPos.x} ${ghostPos.y})`}
                 style={{ pointerEvents: 'none', opacity: 0.7 }}
               >
+                {pendingPlacement.kind === 'gda' && (
+                  <svg
+                    x={0}
+                    y={0}
+                    width={pendingPlacement.width}
+                    height={pendingPlacement.height}
+                    viewBox="0 0 176 88"
+                    preserveAspectRatio="xMidYMid meet"
+                    dangerouslySetInnerHTML={{
+                      __html: buildThaiGdaInnerSvg(pendingPlacement.overrides.gda || DEFAULT_THAI_GDA),
+                    }}
+                  />
+                )}
                 {pendingPlacement.kind === 'image' && typeof pendingPlacement.overrides.content === 'string' && (
                   <image
                     href={pendingPlacement.overrides.content}

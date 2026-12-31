@@ -166,9 +166,10 @@ function createSession(tokenTarget, sqlite, userId, orgId, ttlSec = SESSION_TTL_
   return rawToken;
 }
 
-export function createStudioAuthService(db, engine, { seed = false } = {}) {
+export function createStudioAuthService(db, engine, { seed = false, fetchImpl = null } = {}) {
   const { sqlite, tx, plain, plainAll } = db;
   const pqSigner = createPqSigner();
+  const oauthFetch = fetchImpl || globalThis.fetch;
 
   function buildSignableEntitlement(ent) {
     return {
@@ -328,6 +329,9 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
       sqlite.prepare('DELETE FROM studio_sessions WHERE org_id = ?').run(orgId);
       sqlite
         .prepare('DELETE FROM studio_oauth_identities WHERE user_id IN (SELECT id FROM studio_users WHERE org_id = ?)')
+        .run(orgId);
+      sqlite
+        .prepare('DELETE FROM studio_oauth_handoffs WHERE user_id IN (SELECT id FROM studio_users WHERE org_id = ?)')
         .run(orgId);
       sqlite
         .prepare('DELETE FROM studio_password_resets WHERE user_id IN (SELECT id FROM studio_users WHERE org_id = ?)')
@@ -1017,22 +1021,337 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
 
   /* ============ OAUTH / SOCIAL SIGN-IN (Google, Microsoft, LINE, Apple) ============ */
   const OAUTH_PROVIDERS = [
-    { id: 'google', name: 'Google', envKey: 'GOOGLE_CLIENT_ID' },
-    { id: 'microsoft', name: 'Microsoft', envKey: 'MICROSOFT_CLIENT_ID' },
-    { id: 'line', name: 'LINE', envKey: 'LINE_CHANNEL_ID' },
-    { id: 'apple', name: 'Apple', envKey: 'APPLE_CLIENT_ID' },
+    {
+      id: 'google',
+      name: 'Google',
+      envKey: 'GOOGLE_CLIENT_ID',
+      secretEnvKey: 'GOOGLE_CLIENT_SECRET',
+      implemented: true,
+    },
+    { id: 'microsoft', name: 'Microsoft', envKey: 'MICROSOFT_CLIENT_ID', implemented: false },
+    { id: 'line', name: 'LINE', envKey: 'LINE_CHANNEL_ID', implemented: false },
+    { id: 'apple', name: 'Apple', envKey: 'APPLE_CLIENT_ID', implemented: false },
   ];
+  const OAUTH_STATE_TTL_SEC = 10 * 60;
+  const OAUTH_HANDOFF_TTL_SEC = 2 * 60;
+
+  function oauthProviderConfigured(providerMeta) {
+    const clientId = String(process.env[providerMeta.envKey] || '').trim();
+    if (!clientId) return false;
+    if (providerMeta.secretEnvKey) {
+      return Boolean(String(process.env[providerMeta.secretEnvKey] || '').trim());
+    }
+    return true;
+  }
 
   function getOAuthProviders() {
     return OAUTH_PROVIDERS.map((p) => {
-      const configured = Boolean(process.env[p.envKey] && String(process.env[p.envKey]).trim());
+      const configured = oauthProviderConfigured(p);
       return {
         id: p.id,
         name: p.name,
         configured,
-        mode: configured ? 'oauth2' : 'local_dev',
+        mode: p.implemented && configured ? 'oauth2' : 'local_dev',
       };
     });
+  }
+
+  function cleanupOAuthEphemeral(ts = nowSec()) {
+    sqlite.prepare('DELETE FROM studio_oauth_states WHERE expires_at <= ?').run(ts);
+    sqlite.prepare('DELETE FROM studio_oauth_handoffs WHERE expires_at <= ?').run(ts);
+  }
+
+  function requireGoogleOAuthConfig() {
+    const providerMeta = OAUTH_PROVIDERS.find((p) => p.id === 'google');
+    if (!oauthProviderConfigured(providerMeta)) {
+      throw httpError(
+        'Google Sign-In is not configured on this server yet. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.',
+        501,
+        'OAUTH_NOT_CONFIGURED',
+      );
+    }
+    return {
+      clientId: String(process.env.GOOGLE_CLIENT_ID).trim(),
+      clientSecret: String(process.env.GOOGLE_CLIENT_SECRET).trim(),
+    };
+  }
+
+  function startOAuth({ provider = 'google', redirectUri, returnOrigin, rememberMe = true }) {
+    const cleanProvider = String(provider || '').trim().toLowerCase();
+    const providerMeta = OAUTH_PROVIDERS.find((p) => p.id === cleanProvider);
+    if (!providerMeta) {
+      throw httpError(`Unsupported OAuth provider: ${cleanProvider}`, 400, 'INVALID_PROVIDER');
+    }
+    if (cleanProvider !== 'google' || !providerMeta.implemented) {
+      throw httpError(
+        `${providerMeta.name} OAuth is not implemented yet. Please use Email & Password.`,
+        501,
+        'OAUTH_NOT_IMPLEMENTED',
+      );
+    }
+    if (!redirectUri || !returnOrigin) {
+      throw httpError('Missing OAuth redirect configuration.', 400, 'OAUTH_CONFIG_INVALID');
+    }
+    const { clientId } = requireGoogleOAuthConfig();
+    const ts = nowSec();
+    cleanupOAuthEphemeral(ts);
+
+    const state = crypto.randomBytes(32).toString('hex');
+    const codeVerifier = crypto.randomBytes(48).toString('base64url');
+    const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+
+    sqlite
+      .prepare(
+        `INSERT INTO studio_oauth_states
+         (state_hash, provider, code_verifier, redirect_uri, return_origin, remember_me, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        pqHashHex(state),
+        cleanProvider,
+        codeVerifier,
+        String(redirectUri),
+        String(returnOrigin),
+        rememberMe === false ? 0 : 1,
+        ts,
+        ts + OAUTH_STATE_TTL_SEC,
+      );
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: String(redirectUri),
+      response_type: 'code',
+      scope: 'openid email profile',
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      prompt: 'select_account',
+      include_granted_scopes: 'true',
+    });
+    return {
+      ok: true,
+      provider: cleanProvider,
+      authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+    };
+  }
+
+  function oauthWithReturn(err, returnOrigin) {
+    if (returnOrigin && err && typeof err === 'object') err.returnOrigin = returnOrigin;
+    return err;
+  }
+
+  async function fetchGoogleUserProfile({ code, redirectUri, codeVerifier }) {
+    const { clientId, clientSecret } = requireGoogleOAuthConfig();
+    if (typeof oauthFetch !== 'function') {
+      throw httpError('OAuth network client is unavailable.', 500, 'OAUTH_RUNTIME_UNAVAILABLE');
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 15_000) : null;
+    try {
+      const tokenRes = await oauthFetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: new URLSearchParams({
+          code: String(code),
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: String(redirectUri),
+          grant_type: 'authorization_code',
+          code_verifier: String(codeVerifier),
+        }).toString(),
+        signal: controller?.signal,
+      });
+      const tokenJson = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        throw httpError(
+          'Google sign-in could not be completed. Please try again.',
+          502,
+          'OAUTH_EXCHANGE_FAILED',
+        );
+      }
+
+      const profileRes = await oauthFetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${tokenJson.access_token}`,
+          Accept: 'application/json',
+        },
+        signal: controller?.signal,
+      });
+      const profile = await profileRes.json().catch(() => ({}));
+      if (!profileRes.ok || !profile.sub || !profile.email) {
+        throw httpError('Unable to read your Google profile.', 502, 'OAUTH_PROFILE_FAILED');
+      }
+      if (!(profile.email_verified === true || profile.email_verified === 'true')) {
+        throw httpError('Your Google email address is not verified.', 403, 'OAUTH_EMAIL_UNVERIFIED');
+      }
+      const displayName =
+        String(profile.name || '').trim() ||
+        [profile.given_name, profile.family_name].filter(Boolean).join(' ').trim() ||
+        String(profile.email).split('@')[0];
+      return {
+        subject: String(profile.sub),
+        email: String(profile.email).trim().toLowerCase(),
+        fullName: displayName,
+        avatarUrl: String(profile.picture || ''),
+      };
+    } catch (err) {
+      if (err && err.status) throw err;
+      throw httpError(
+        'Google sign-in is temporarily unavailable. Please try again.',
+        502,
+        'OAUTH_UNAVAILABLE',
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function completeOAuthCallback({ provider = 'google', code = '', state = '', error = '', ip = '' }) {
+    const cleanProvider = String(provider || '').trim().toLowerCase();
+    const providerMeta = OAUTH_PROVIDERS.find((p) => p.id === cleanProvider);
+    if (!providerMeta || !providerMeta.implemented) {
+      throw httpError(`Unsupported OAuth provider: ${cleanProvider}`, 400, 'INVALID_PROVIDER');
+    }
+    const ts = nowSec();
+    cleanupOAuthEphemeral(ts);
+    const stateHash = pqHashHex(String(state || ''));
+    const rec = plain(sqlite.prepare('SELECT * FROM studio_oauth_states WHERE state_hash = ?').get(stateHash));
+    const returnOrigin = rec?.return_origin || '';
+    if (!rec || rec.provider !== cleanProvider) {
+      throw oauthWithReturn(httpError('OAuth state is invalid or expired.', 400, 'OAUTH_STATE_INVALID'), returnOrigin);
+    }
+    if (rec.used_at !== null && rec.used_at !== undefined) {
+      throw oauthWithReturn(httpError('OAuth state has already been used.', 400, 'OAUTH_STATE_INVALID'), returnOrigin);
+    }
+    if (Number(rec.expires_at) < ts) {
+      throw oauthWithReturn(httpError('OAuth state is invalid or expired.', 400, 'OAUTH_STATE_EXPIRED'), returnOrigin);
+    }
+    const consumed = sqlite
+      .prepare('UPDATE studio_oauth_states SET used_at = ? WHERE state_hash = ? AND used_at IS NULL')
+      .run(ts, stateHash);
+    if (Number(consumed?.changes || 0) !== 1) {
+      throw oauthWithReturn(httpError('OAuth state has already been used.', 400, 'OAUTH_STATE_INVALID'), returnOrigin);
+    }
+    if (error) {
+      throw oauthWithReturn(
+        httpError(
+          error === 'access_denied' ? 'Google sign-in was cancelled.' : 'Google sign-in failed.',
+          400,
+          error === 'access_denied' ? 'OAUTH_CANCELLED' : 'OAUTH_FAILED',
+        ),
+        returnOrigin,
+      );
+    }
+    if (!code) {
+      throw oauthWithReturn(httpError('Missing OAuth authorization code.', 400, 'OAUTH_FAILED'), returnOrigin);
+    }
+
+    let profile;
+    try {
+      profile = await fetchGoogleUserProfile({
+        code,
+        redirectUri: rec.redirect_uri,
+        codeVerifier: rec.code_verifier,
+      });
+    } catch (err) {
+      throw oauthWithReturn(err, returnOrigin);
+    }
+
+    let resolved;
+    try {
+      resolved = resolveOAuthIdentity({
+        provider: cleanProvider,
+        email: profile.email,
+        fullName: profile.fullName,
+        companyName: profile.fullName,
+        providerSubject: profile.subject,
+        avatarUrl: profile.avatarUrl,
+        verifiedOAuth: true,
+      });
+    } catch (err) {
+      throw oauthWithReturn(err, returnOrigin);
+    }
+
+    const handoffCode = crypto.randomBytes(32).toString('hex');
+    const handoffTs = nowSec();
+    sqlite
+      .prepare(
+        `INSERT INTO studio_oauth_handoffs
+         (code_hash, provider, user_id, org_id, remember_me, is_new_account, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        pqHashHex(handoffCode),
+        cleanProvider,
+        resolved.userId,
+        resolved.orgId,
+        rec.remember_me ? 1 : 0,
+        resolved.isNewAccount ? 1 : 0,
+        handoffTs,
+        handoffTs + OAUTH_HANDOFF_TTL_SEC,
+      );
+    logSecurityEvent(
+      db,
+      'STUDIO_OAUTH_VERIFIED',
+      resolved.cleanEmail,
+      ip,
+      `${providerMeta.name} ${resolved.isNewAccount ? 'signup' : 'login'}`,
+    );
+    return {
+      ok: true,
+      provider: cleanProvider,
+      handoffCode,
+      returnOrigin,
+      isNewAccount: resolved.isNewAccount,
+    };
+  }
+
+  function exchangeOAuthCode({ code, ip = '' }) {
+    const cleanCode = String(code || '').trim();
+    if (!cleanCode || cleanCode.length < 20) {
+      throw httpError('OAuth sign-in code is invalid or expired.', 400, 'OAUTH_CODE_INVALID');
+    }
+    const ts = nowSec();
+    cleanupOAuthEphemeral(ts);
+    const codeHash = pqHashHex(cleanCode);
+    const rec = plain(sqlite.prepare('SELECT * FROM studio_oauth_handoffs WHERE code_hash = ?').get(codeHash));
+    if (!rec || (rec.used_at !== null && rec.used_at !== undefined) || Number(rec.expires_at) < ts) {
+      throw httpError('OAuth sign-in code is invalid or expired.', 400, 'OAUTH_CODE_INVALID');
+    }
+    const consumed = sqlite
+      .prepare('UPDATE studio_oauth_handoffs SET used_at = ? WHERE code_hash = ? AND used_at IS NULL')
+      .run(ts, codeHash);
+    if (Number(consumed?.changes || 0) !== 1) {
+      throw httpError('OAuth sign-in code has already been used.', 400, 'OAUTH_CODE_INVALID');
+    }
+    const userRow = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(rec.user_id));
+    if (!userRow || userRow.status !== 'ACTIVE') {
+      throw httpError('This user account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+    }
+    const orgRow = plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(rec.org_id));
+    if (!orgRow || orgRow.status !== 'ACTIVE') {
+      throw httpError('This organization account is suspended.', 403, 'ORG_SUSPENDED');
+    }
+    const rememberMe = Boolean(rec.remember_me);
+    const token = createSessionRow(userRow.id, orgRow.id, rememberMe);
+    sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userRow.id);
+    const refreshedUser = plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userRow.id));
+    logSecurityEvent(db, 'STUDIO_LOGIN_SUCCESS', refreshedUser.email, ip, 'Google OAuth');
+    return {
+      ok: true,
+      token,
+      expiresAt: getSessionExpiresAt(token),
+      user: formatUser(refreshedUser),
+      org: formatOrg(orgRow),
+      entitlements: computeEntitlements(orgRow.id),
+      provider: rec.provider,
+      isNewAccount: Boolean(rec.is_new_account),
+      rememberMe,
+    };
   }
 
   function issueResetCodeForUser(userRow, ip = '') {
@@ -1123,24 +1442,39 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     return { ok: true, message: 'Password updated. Please sign in with your new password.' };
   }
 
-  function oauthLoginOrRegister({ provider, email, fullName, companyName, providerSubject, avatarUrl = '', verifiedOAuth = false }) {
+  function resolveOAuthIdentity({
+    provider,
+    email,
+    fullName,
+    companyName,
+    providerSubject,
+    avatarUrl = '',
+    verifiedOAuth = false,
+  }) {
     const cleanProvider = String(provider || '').trim().toLowerCase();
     const provMeta = OAUTH_PROVIDERS.find((p) => p.id === cleanProvider);
     if (!provMeta) {
       throw httpError(`Unsupported OAuth provider: ${cleanProvider}`, 400, 'INVALID_PROVIDER');
     }
-    const providerConfigured = Boolean(process.env[provMeta.envKey] && String(process.env[provMeta.envKey]).trim());
-    if (
-      process.env.NODE_ENV === 'production' &&
-      process.env.ALLOW_DEV_OAUTH !== '1' &&
-      !providerConfigured &&
-      !verifiedOAuth
-    ) {
-      throw httpError(
-        `${provMeta.name} OAuth 2.0 is not configured on this server yet. Please sign in with Email & Password.`,
-        501,
-        'OAUTH_NOT_CONFIGURED',
-      );
+    const providerConfigured = oauthProviderConfigured(provMeta);
+    if (!verifiedOAuth) {
+      if (providerConfigured) {
+        throw httpError(
+          `${provMeta.name} OAuth requires server-side verification. Please continue with ${provMeta.name}.`,
+          403,
+          'OAUTH_VERIFICATION_REQUIRED',
+        );
+      }
+      if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEV_OAUTH !== '1') {
+        throw httpError(
+          `${provMeta.name} OAuth 2.0 is not configured on this server yet. Please sign in with Email & Password.`,
+          501,
+          'OAUTH_NOT_CONFIGURED',
+        );
+      }
+    }
+    if (verifiedOAuth && !String(providerSubject || '').trim()) {
+      throw httpError('OAuth provider subject is required.', 400, 'OAUTH_SUBJECT_MISSING');
     }
 
     const cleanEmail = String(email || '').trim().toLowerCase();
@@ -1155,7 +1489,6 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     let isNewAccount = false;
     let userId = '';
     let orgId = '';
-    let token = '';
 
     tx(() => {
       const existingIdent = plain(
@@ -1176,7 +1509,6 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
         userId = userRow.id;
         orgId = orgRow.id;
         sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userId);
-        token = createSessionRow(userId, orgId);
         return;
       }
 
@@ -1188,11 +1520,11 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
         if (existingUserByEmail.status !== 'ACTIVE') {
           throw httpError('This user account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
         }
-        // Prevent unverified local dev OAuth from hijacking an existing password-only account
+        // Prevent unverified/local-dev OAuth from taking over an existing password-only account
         const existingOAuthCount = sqlite
           .prepare('SELECT COUNT(*) AS cnt FROM studio_oauth_identities WHERE user_id = ?')
           .get(existingUserByEmail.id);
-        if (!providerConfigured && !verifiedOAuth && Number(existingOAuthCount?.cnt || 0) === 0) {
+        if (!verifiedOAuth && Number(existingOAuthCount?.cnt || 0) === 0) {
           throw httpError(
             'This email is registered with a password. Please sign in with Email & Password.',
             403,
@@ -1212,7 +1544,6 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
           )
           .run(`OA-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, cleanProvider, subject, userId, cleanEmail, cleanName, String(avatarUrl || ''), ts);
         sqlite.prepare('UPDATE studio_users SET last_login_at = ? WHERE id = ?').run(ts, userId);
-        token = createSessionRow(userId, orgId);
         return;
       }
 
@@ -1256,14 +1587,54 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(`OA-${crypto.randomBytes(5).toString('hex').toUpperCase()}`, cleanProvider, subject, userId, cleanEmail, cleanName, String(avatarUrl || ''), ts);
-
-      token = createSessionRow(userId, orgId);
     });
 
     const user = formatUser(plain(sqlite.prepare('SELECT * FROM studio_users WHERE id = ?').get(userId)));
     const org = formatOrg(plain(sqlite.prepare('SELECT * FROM studio_orgs WHERE id = ?').get(orgId)));
     const entitlements = computeEntitlements(orgId);
-    return { ok: true, token, user, org, entitlements, provider: cleanProvider, isNewAccount };
+    return {
+      provider: cleanProvider,
+      userId,
+      orgId,
+      cleanEmail,
+      isNewAccount,
+      user,
+      org,
+      entitlements,
+    };
+  }
+
+  function oauthLoginOrRegister({
+    provider,
+    email,
+    fullName,
+    companyName,
+    providerSubject,
+    avatarUrl = '',
+    verifiedOAuth = false,
+    rememberMe = true,
+  }) {
+    const resolved = resolveOAuthIdentity({
+      provider,
+      email,
+      fullName,
+      companyName,
+      providerSubject,
+      avatarUrl,
+      verifiedOAuth,
+    });
+    const token = createSessionRow(resolved.userId, resolved.orgId, rememberMe !== false);
+    return {
+      ok: true,
+      token,
+      expiresAt: getSessionExpiresAt(token),
+      user: resolved.user,
+      org: resolved.org,
+      entitlements: resolved.entitlements,
+      provider: resolved.provider,
+      isNewAccount: resolved.isNewAccount,
+      rememberMe: rememberMe !== false,
+    };
   }
 
   return {
@@ -1288,6 +1659,9 @@ export function createStudioAuthService(db, engine, { seed = false } = {}) {
     updateOrgSubscription,
     updateUserStatus,
     getOAuthProviders,
+    startOAuth,
+    completeOAuthCallback,
+    exchangeOAuthCode,
     oauthLoginOrRegister,
     requestPasswordReset,
     resetPassword,

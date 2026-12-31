@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Contrast,
   Database,
   Eye,
   EyeOff,
@@ -17,6 +18,7 @@ import {
   Lock,
   MapPin,
   Plus,
+  RefreshCw,
   ScanLine,
   Trash2,
   Unlock,
@@ -26,14 +28,25 @@ import {
 import { SelectField } from '../components/SelectField';
 import { NumberField } from '../components/NumberField';
 import { ANCHOR_POINTS, computeAutoHriFontMm, fromMm, getAnchorMeta, toMm, unitStep } from './anchorUtils';
+import { isRetailBarcodeSymbology } from './barcodeSvg';
 import { DataSourceDialog } from './DataSourceDialog';
 import { normalizeDataBinding, resolveDataBinding } from './dataBinding';
 import { FONT_OPTIONS } from './fonts';
 import { FontPickerDropdown } from './FontPickerDropdown';
 import { buildMultiAcrossDocument, validatePaperAndLabelLayout } from './paperLayout';
-import { getBarcodeMetrics } from './printQualityAnalyzer';
+import { computeBarcodeDpiFit, getBarcodeMetrics } from './printQualityAnalyzer';
 import { verifyBarcodeScanFromImage, type BarcodeScanResult } from './barcodeScanVerifier';
-import { buildThaiFdaSvg, extractThaiFdaNumber, symbolToDataUrl } from './symbols';
+import {
+  DEFAULT_THAI_GDA,
+  THAI_GDA_STYLES,
+  buildThaiFdaSvg,
+  buildThaiGdaSvg,
+  extractThaiFdaNumber,
+  extractThaiGdaValues,
+  symbolToDataUrl,
+  type ThaiGdaStyle,
+  type ThaiGdaValues,
+} from './symbols';
 import type {
   AnchorPoint,
   Command,
@@ -668,23 +681,156 @@ export const Inspector: React.FC<InspectorProps> = ({
               />
             </label>
           )}
-          {selected.kind === 'image' && (() => {
-            const fdaNum = extractThaiFdaNumber(selected.content);
-            if (fdaNum === null) return null;
+          {(selected.kind === 'gda' || selected.kind === 'image') && (() => {
+            if (selected.kind === 'image') {
+              const fdaNum = extractThaiFdaNumber(selected.content);
+              if (fdaNum !== null) {
+                return (
+                  <label>
+                    <span>เลขสารบบอาหาร อย. (13 หลัก)</span>
+                    <input
+                      type="text"
+                      aria-label="Thai FDA number"
+                      placeholder="12-3-45678-9-0000"
+                      disabled={selected.locked}
+                      value={fdaNum}
+                      onChange={(e) =>
+                        update({ content: symbolToDataUrl(buildThaiFdaSvg(e.target.value)) })
+                      }
+                    />
+                  </label>
+                );
+              }
+            }
+            const gda =
+              selected.kind === 'gda'
+                ? selected.gda || DEFAULT_THAI_GDA
+                : extractThaiGdaValues(selected.content);
+            if (!gda) return null;
+            const updateGda = (patch: Partial<ThaiGdaValues>) => {
+              const next = { ...gda, ...patch };
+              if (selected.kind === 'gda') {
+                update({
+                  gda: next,
+                  content: `GDA ${next.energyKcal}kcal / น้ำตาล ${next.sugarG}g / ไขมัน ${next.fatG}g / โซเดียม ${next.sodiumMg}mg`,
+                });
+              } else {
+                update({ content: symbolToDataUrl(buildThaiGdaSvg(next)) });
+              }
+            };
             return (
-              <label>
-                <span>เลขสารบบอาหาร อย. (13 หลัก)</span>
-                <input
-                  type="text"
-                  aria-label="Thai FDA number"
-                  placeholder="12-3-45678-9-0000"
-                  disabled={selected.locked}
-                  value={fdaNum}
-                  onChange={(e) =>
-                    update({ content: symbolToDataUrl(buildThaiFdaSvg(e.target.value)) })
-                  }
-                />
-              </label>
+              <div className="field-stack" style={{ gap: 8 }}>
+                <div className="field-stack" style={{ gap: 4 }}>
+                  <span style={{ fontSize: 11, fontWeight: 500, color: '#50555a' }}>
+                    รูปแบบฉลาก GDA (หวาน มัน เค็ม)
+                  </span>
+                  <SelectField
+                    ariaLabel="GDA Style"
+                    disabled={selected.locked}
+                    value={gda.style || 'canister'}
+                    onChange={(val) => updateGda({ style: val as ThaiGdaStyle })}
+                    options={THAI_GDA_STYLES}
+                  />
+                </div>
+                <label>
+                  <span>ฟอนต์ฉลาก GDA ({FONT_OPTIONS.length})</span>
+                  <FontPickerDropdown
+                    value={selected.fontName || 'Noto Sans Thai'}
+                    disabled={selected.locked}
+                    placement="down"
+                    onChange={(fontName) => update({ fontName })}
+                  />
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <label>
+                    <span>หน่วยบรรจุภัณฑ์</span>
+                    <input
+                      type="text"
+                      aria-label="GDA serving unit"
+                      disabled={selected.locked}
+                      value={gda.servingUnit || 'ซอง'}
+                      onChange={(e) => updateGda({ servingUnit: e.target.value })}
+                    />
+                  </label>
+                  <div className="field-stack" style={{ gap: 3 }}>
+                    <span style={{ fontSize: 11, fontWeight: 500, color: '#50555a' }}>แบ่งกิน (ครั้ง)</span>
+                    <NumberField
+                      ariaLabel="GDA split times"
+                      compact
+                      min={1}
+                      max={20}
+                      step={1}
+                      disabled={selected.locked}
+                      value={gda.splitTimes || 1}
+                      onChange={(val) => updateGda({ splitTimes: Math.max(1, Math.round(val)) })}
+                    />
+                  </div>
+                </div>
+                {([
+                  { key: 'energyKcal', pctKey: 'energyPct', label: 'พลังงาน (kcal)', max: 5000, step: 10, rdi: 2000 },
+                  { key: 'sugarG', pctKey: 'sugarPct', label: 'น้ำตาล (กรัม)', max: 500, step: 1, rdi: 65 },
+                  { key: 'fatG', pctKey: 'fatPct', label: 'ไขมัน (กรัม)', max: 500, step: 1, rdi: 65 },
+                  { key: 'sodiumMg', pctKey: 'sodiumPct', label: 'โซเดียม (มก.)', max: 10000, step: 10, rdi: 2000 },
+                ] as const).map((item) => {
+                  const val = gda[item.key];
+                  const customPct = gda[item.pctKey];
+                  const isCustom = typeof customPct === 'number';
+                  const effectivePct = isCustom ? customPct : Math.round((val / item.rdi) * 100);
+                  return (
+                    <div
+                      key={item.key}
+                      style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, alignItems: 'end' }}
+                    >
+                      <div className="field-stack" style={{ gap: 3 }}>
+                        <span style={{ fontSize: 11, fontWeight: 500, color: '#50555a' }}>{item.label}</span>
+                        <NumberField
+                          ariaLabel={`GDA ${item.key}`}
+                          compact
+                          min={0}
+                          max={item.max}
+                          step={item.step}
+                          disabled={selected.locked}
+                          value={val}
+                          onChange={(nextVal) => updateGda({ [item.key]: Math.max(0, Math.round(nextVal)) })}
+                        />
+                      </div>
+                      <div className="field-stack" style={{ gap: 3 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: 11, fontWeight: 500, color: '#50555a' }}>% RDI</span>
+                          {isCustom && (
+                            <button
+                              type="button"
+                              disabled={selected.locked}
+                              onClick={() => updateGda({ [item.pctKey]: undefined })}
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                color: '#008CD2',
+                                fontSize: 10,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                padding: 0,
+                              }}
+                            >
+                              Auto
+                            </button>
+                          )}
+                        </div>
+                        <NumberField
+                          ariaLabel={`GDA ${item.pctKey}`}
+                          compact
+                          min={0}
+                          max={999}
+                          step={1}
+                          disabled={selected.locked}
+                          value={effectivePct}
+                          onChange={(nextPct) => updateGda({ [item.pctKey]: Math.max(0, Math.round(nextPct)) })}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             );
           })()}
           {selected.kind === 'barcode' && (
@@ -699,7 +845,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                   options={SYMBOLOGIES}
                 />
               </div>
-              {selected.symbology !== 'qrcode' && selected.symbology !== 'datamatrix' && (
+              {selected.symbology !== 'qrcode' &&
+                selected.symbology !== 'datamatrix' &&
+                selected.symbology !== 'pdf417' && (
                 <div className="property-row" style={{ marginTop: 4 }}>
                   <button
                     type="button"
@@ -710,32 +858,37 @@ export const Inspector: React.FC<InspectorProps> = ({
                     {selected.showHumanReadable !== false ? <Eye size={13} /> : <EyeOff size={13} />}
                     <span>Human text</span>
                   </button>
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    {([
-                      { val: 'left', icon: AlignLeft, label: 'Align human text left' },
-                      { val: 'center', icon: AlignCenter, label: 'Align human text center' },
-                      { val: 'right', icon: AlignRight, label: 'Align human text right' },
-                    ] as const).map((al) => {
-                      const Icon = al.icon;
-                      const active = (selected.textAlign ?? 'center') === al.val;
-                      return (
-                        <button
-                          key={al.val}
-                          type="button"
-                          title={al.label}
-                          aria-label={al.label}
-                          disabled={selected.locked || selected.showHumanReadable === false}
-                          className={`context-prop-btn ${active ? 'chosen' : ''}`}
-                          onClick={() => update({ textAlign: al.val as TextAlign })}
-                        >
-                          <Icon size={13} />
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {!isRetailBarcodeSymbology(selected.symbology) && (
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {([
+                        { val: 'left', icon: AlignLeft, label: 'Align human text left' },
+                        { val: 'center', icon: AlignCenter, label: 'Align human text center' },
+                        { val: 'right', icon: AlignRight, label: 'Align human text right' },
+                      ] as const).map((al) => {
+                        const Icon = al.icon;
+                        const active = (selected.textAlign ?? 'center') === al.val;
+                        return (
+                          <button
+                            key={al.val}
+                            type="button"
+                            title={al.label}
+                            aria-label={al.label}
+                            disabled={selected.locked || selected.showHumanReadable === false}
+                            className={`context-prop-btn ${active ? 'chosen' : ''}`}
+                            onClick={() => update({ textAlign: al.val as TextAlign })}
+                          >
+                            <Icon size={13} />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
-              {selected.symbology !== 'qrcode' && selected.symbology !== 'datamatrix' && (
+              {selected.symbology !== 'qrcode' &&
+                selected.symbology !== 'datamatrix' &&
+                selected.symbology !== 'pdf417' &&
+                !isRetailBarcodeSymbology(selected.symbology) && (
                 <div className="property-row" style={{ marginTop: 4 }}>
                   <span className="property-row-label">Human font (mm)</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -774,6 +927,7 @@ export const Inspector: React.FC<InspectorProps> = ({
               {(() => {
                 const dpi = doc.settings.dpi || 203;
                 const m = getBarcodeMetrics(selected, dpi);
+                const dpiFit = selected.kind === 'barcode' ? computeBarcodeDpiFit(doc, selected, dpi) : null;
                 const dotsPerMm = dpi / 25.4;
                 const gradeStyle =
                   m.grade === 'crisp'
@@ -862,6 +1016,38 @@ export const Inspector: React.FC<InspectorProps> = ({
                         });
                       })()}
                     </div>
+                    {dpiFit && (
+                      <button
+                        type="button"
+                        disabled={selected.locked}
+                        className="property-chip-btn"
+                        title={`ปรับความกว้างเป็น ${dpiFit.width} mm เพื่อให้ได้ ${dpiFit.dots}.000 dots/module ที่ ${dpi} DPI`}
+                        style={{
+                          width: '100%',
+                          height: 26,
+                          minHeight: 26,
+                          justifyContent: 'center',
+                          gap: 5,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          borderColor: '#008cd2',
+                          color: '#0077b3',
+                          background: '#f0f9ff',
+                        }}
+                        onClick={() =>
+                          update(
+                            dpiFit.is2d
+                              ? { width: dpiFit.width, height: dpiFit.height }
+                              : { width: dpiFit.width },
+                          )
+                        }
+                      >
+                        <RefreshCw size={12} />
+                        <span>
+                          คำนวณใหม่พอดี {dpi} DPI → {dpiFit.width.toFixed(2)} mm ({dpiFit.dots} dots/mod)
+                        </span>
+                      </button>
+                    )}
                     <div
                       style={{
                         borderTop: '1px solid #e2e8f0',
@@ -1688,15 +1874,27 @@ export const Inspector: React.FC<InspectorProps> = ({
             </label>
           </div>
           <div className="property-row" style={{ marginTop: 10 }}>
-            <button
-              type="button"
-              className={`property-chip-btn ${selected.autoSize !== false ? 'chosen' : ''}`}
-              disabled={selected.locked}
-              onClick={() => update({ autoSize: selected.autoSize === false })}
-              title="Toggle Auto Size (turn off to align & wrap within box)"
-            >
-              <span>Auto Size</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                className={`property-chip-btn ${selected.autoSize !== false ? 'chosen' : ''}`}
+                disabled={selected.locked}
+                onClick={() => update({ autoSize: selected.autoSize === false })}
+                title="Toggle Auto Size (turn off to align & wrap within box)"
+              >
+                <span>Auto Size</span>
+              </button>
+              <button
+                type="button"
+                className={`context-prop-btn ${selected.inverted ? 'chosen' : ''}`}
+                disabled={selected.locked}
+                onClick={() => update({ inverted: !selected.inverted })}
+                title="Inverse (พื้นดำตัวขาว)"
+                aria-label="Toggle inverse background"
+              >
+                <Contrast size={13} />
+              </button>
+            </div>
             <div style={{ display: 'flex', gap: 3 }}>
               {([
                 { val: 'left', icon: AlignLeft, label: 'Align text left' },

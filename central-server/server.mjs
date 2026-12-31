@@ -13,11 +13,23 @@ import {
   getClientIp,
   getCorsHeaders,
   getSecurityHeaders,
+  isHttpsRequest,
   logSecurityEvent,
 } from './security.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Optional local env files (gitignored). Real process environment always wins.
+for (const envFile of [path.resolve(__dirname, '..', '.env'), path.join(__dirname, '.env')]) {
+  if (!fs.existsSync(envFile)) continue;
+  try {
+    process.loadEnvFile(envFile);
+  } catch (err) {
+    console.warn(`[ENV] Could not load ${envFile}: ${err?.message || err}`);
+  }
+}
+
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const STUDIO_DIST_DIR = path.resolve(__dirname, '../web/dist');
 const DATA_DIR = path.join(__dirname, 'data');
@@ -42,7 +54,10 @@ const AUTH_PATHS = new Set([
   '/api/v2/studio/restore',
   '/api/v2/studio/forgot-password',
   '/api/v2/studio/reset-password',
+  '/api/v2/studio/oauth/start',
+  '/api/v2/studio/oauth/exchange',
   '/api/v2/studio/oauth/complete',
+  '/api/v2/studio/oauth/google/callback',
   '/api/v2/admin/login',
 ]);
 
@@ -88,6 +103,36 @@ function baseHeaders(req) {
     ...getSecurityHeaders(req),
     ...getCorsHeaders(req),
   };
+}
+
+function normalizeHttpOrigin(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+function getPublicBaseUrl(req) {
+  const configured = normalizeHttpOrigin(process.env.STUDIO_PUBLIC_URL || process.env.PUBLIC_BASE_URL || '');
+  if (configured) return configured;
+  const proto = isHttpsRequest(req) ? 'https' : 'http';
+  const host = String(req.headers.host || `${HOST}:${PORT}`);
+  return normalizeHttpOrigin(`${proto}://${host}`) || `${proto}://${host}`;
+}
+
+function getOAuthReturnOrigin(req, publicBase) {
+  const allowed = getCorsHeaders(req)['Access-Control-Allow-Origin'];
+  return normalizeHttpOrigin(allowed) || publicBase;
+}
+
+function isTrustedReturnOrigin(req, origin) {
+  const clean = normalizeHttpOrigin(origin);
+  if (!clean) return false;
+  if (clean === getPublicBaseUrl(req)) return true;
+  return getCorsHeaders({ headers: { origin: clean, host: req.headers.host } })['Access-Control-Allow-Origin'] === clean;
 }
 
 function writeJson(req, res, status, data, extraHeaders = {}) {
@@ -747,9 +792,82 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (method === 'POST' && pathname === '/api/v2/studio/oauth/start') {
+      const body = await readJsonBody(req);
+      const publicBase = getPublicBaseUrl(req);
+      const redirectUri =
+        String(process.env.GOOGLE_OAUTH_REDIRECT_URI || '').trim() ||
+        `${publicBase}/api/v2/studio/oauth/google/callback`;
+      const result = studioAuth.startOAuth({
+        provider: body.provider || 'google',
+        redirectUri,
+        returnOrigin: getOAuthReturnOrigin(req, publicBase),
+        rememberMe: body.rememberMe !== false,
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const oauthCallbackMatch = pathname.match(/^\/api\/v2\/studio\/oauth\/([a-z0-9_-]+)\/callback$/);
+    if (method === 'GET' && oauthCallbackMatch) {
+      const provider = oauthCallbackMatch[1];
+      try {
+        const result = await studioAuth.completeOAuthCallback({
+          provider,
+          code: query.get('code') || '',
+          state: query.get('state') || '',
+          error: query.get('error') || '',
+          ip,
+        });
+        const returnOrigin = isTrustedReturnOrigin(req, result.returnOrigin)
+          ? result.returnOrigin
+          : getPublicBaseUrl(req);
+        const target = new URL('/', returnOrigin);
+        target.searchParams.set('oauth_code', result.handoffCode);
+        target.searchParams.set('oauth_provider', provider);
+        res.writeHead(302, {
+          ...baseHeaders(req),
+          Location: target.toString(),
+          'Cache-Control': 'no-store',
+        });
+        res.end();
+      } catch (err) {
+        const returnOrigin =
+          err && err.returnOrigin && isTrustedReturnOrigin(req, err.returnOrigin)
+            ? err.returnOrigin
+            : getPublicBaseUrl(req);
+        const target = new URL('/', returnOrigin);
+        target.searchParams.set('oauth_error', String(err?.code || 'OAUTH_FAILED'));
+        target.searchParams.set('oauth_provider', provider);
+        res.writeHead(302, {
+          ...baseHeaders(req),
+          Location: target.toString(),
+          'Cache-Control': 'no-store',
+        });
+        res.end();
+      }
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/v2/studio/oauth/exchange') {
+      const body = await readJsonBody(req);
+      const result = studioAuth.exchangeOAuthCode({ code: body.code, ip });
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (method === 'POST' && pathname === '/api/v2/studio/oauth/complete') {
       const body = await readJsonBody(req);
-      const result = studioAuth.oauthLoginOrRegister(body);
+      // Legacy local-dev completion must never trust verifiedOAuth/providerSubject from the client.
+      const result = studioAuth.oauthLoginOrRegister({
+        provider: body.provider,
+        email: body.email,
+        fullName: body.fullName,
+        companyName: body.companyName,
+        avatarUrl: body.avatarUrl,
+        verifiedOAuth: false,
+        rememberMe: body.rememberMe !== false,
+      });
       sendJson(res, result.isNewAccount ? 201 : 200, result);
       return;
     }

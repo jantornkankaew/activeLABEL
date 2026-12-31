@@ -52,6 +52,27 @@ flowchart LR
 
 ---
 
+## 2.1 Studio Auth — Google OAuth 2.0 Redirect Flow
+
+- **Module:** [studio-auth.mjs](../central-server/studio-auth.mjs) (accounts, sessions, plans, entitlements, OAuth) + routes in [server.mjs](../central-server/server.mjs).
+- **Flow (Authorization Code + PKCE S256):**
+  1. `POST /api/v2/studio/oauth/start` creates a 10-minute single-use `state` (hashed in `studio_oauth_states`) and returns the Google `authUrl`; the frontend immediately redirects the browser with `window.location.assign(authUrl)` — no email/name form is shown for Google.
+  2. `GET /api/v2/studio/oauth/google/callback` consumes `state`, exchanges `code` server-side at `oauth2.googleapis.com/token` using `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`, reads the verified Google profile (`sub`, `email`, `email_verified`, `name`, `picture`), resolves/creates/links the Studio account (logs `STUDIO_OAUTH_VERIFIED`, FREE org + ERP customer on first sign-up), then redirects to the trusted Studio origin with a 2-minute single-use `oauth_code` handoff (no session bearer token in URL).
+  3. `POST /api/v2/studio/oauth/exchange` consumes the hashed handoff code and creates the normal hashed `studio_sessions` token (`rememberMe` respected).
+- **Security rules:**
+  - `POST /api/v2/studio/oauth/complete` (legacy local-dev picker) always forces `verifiedOAuth: false`; when a provider is configured it returns `OAUTH_VERIFICATION_REQUIRED`, preventing client-supplied email/subject spoofing and password-account takeover.
+  - Return origin must be the public base URL or a CORS-allowlisted origin; callback errors redirect as `?oauth_error=<CODE>` and are cleared from history by the Studio app.
+  - `oauth_providers` reports `mode: "oauth2"` only for Google when both client ID and secret are configured; other providers remain `local_dev` (not implemented yet).
+- **Configuration (production):**
+  - Copy `.env.example` to `.env` (gitignored) at the repo root or `central-server/.env`; `server.mjs` loads it automatically before reading env vars (`process.loadEnvFile`, existing process env wins).
+  - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — Google Cloud OAuth 2.0 Web client credentials.
+  - Authorized redirect URI: `https://<public-host>/api/v2/studio/oauth/google/callback` (or `GOOGLE_OAUTH_REDIRECT_URI` override). `STUDIO_PUBLIC_URL` can pin the public origin behind a proxy.
+  - `ALLOW_DEV_OAUTH=1` remains only for non-configured local development.
+  - Schema tables `studio_oauth_states` and `studio_oauth_handoffs` are created with `CREATE TABLE IF NOT EXISTS`, so existing SQLite databases upgrade in place.
+- **Verified without live Google credentials:** service-level PKCE/exchange/handoff/reuse/cancel test in `central-server/test/studio-auth.test.mjs` with an injected mock `fetchImpl`, plus HTTP smoke checks of `/oauth/providers`, `/oauth/start`, bad-state callback redirect, spoofed `/oauth/complete` rejection, and invalid `/oauth/exchange`. **Live Google login still needs real client credentials and a registered redirect URI.**
+
+---
+
 ## 3. Verification Status & Honest Production Gaps
 
 - **Verified locally (2026-12-20 / 2026-12-21)**:

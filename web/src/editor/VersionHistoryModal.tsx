@@ -1,5 +1,5 @@
 import React from 'react';
-import { History, RotateCcw, Sparkles, User, X } from 'lucide-react';
+import { History, RotateCcw, Save, Sparkles, User, X } from 'lucide-react';
 import type { LabelVersionEntry } from '../types';
 
 interface VersionHistoryModalProps {
@@ -8,6 +8,7 @@ interface VersionHistoryModalProps {
   authorName: string;
   versions: LabelVersionEntry[];
   onChangeAuthorName: (name: string) => void;
+  onCreateCheckpoint?: () => void | Promise<void>;
   onRestoreVersion: (entry: LabelVersionEntry) => void;
   onClose: () => void;
 }
@@ -21,6 +22,7 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
   authorName,
   versions,
   onChangeAuthorName,
+  onCreateCheckpoint,
   onRestoreVersion,
   onClose,
 }) => {
@@ -104,15 +106,34 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
               onChange={(e) => onChangeAuthorName(e.target.value)}
             />
           </label>
-          <div style={{ fontSize: 12, color: '#64748b' }}>
-            บันทึกย้อนหลังสูงสุด 30 เวอร์ชันต่อฉลาก
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ fontSize: 11.5, color: '#64748b', lineHeight: 1.4, maxWidth: 230 }}>
+              Undo/Redo เก็บทุกการแก้ไข · Version History เก็บเฉพาะจุดสำคัญ (Save / AI / Checkpoint) · สูงสุด 30 รายการ
+            </div>
+            {onCreateCheckpoint && (
+              <button
+                type="button"
+                className="primary"
+                style={{
+                  minHeight: 30,
+                  fontSize: 12,
+                  padding: '0 10px',
+                  gap: 5,
+                  whiteSpace: 'nowrap',
+                }}
+                onClick={() => void onCreateCheckpoint()}
+              >
+                <Save size={13} />
+                <span>บันทึกเวอร์ชันนี้</span>
+              </button>
+            )}
           </div>
         </div>
 
         <div style={{ padding: 16, overflowY: 'auto', display: 'grid', gap: 10 }}>
           {versions.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '28px 12px', color: '#64748b', fontSize: 13 }}>
-              ยังไม่มีประวัติเวอร์ชันสำหรับฉลากนี้ — เมื่อมีการแก้ไขหรือสั่ง AI ระบบจะบันทึกประวัติให้อัตโนมัติ
+              ยังไม่มีประวัติเวอร์ชันสำหรับฉลากนี้ — ระบบจะบันทึกเมื่อกดบันทึกไฟล์ ใช้ AI หรือกด “บันทึกเวอร์ชันนี้”
             </div>
           ) : (
             versions.map((v, idx) => {

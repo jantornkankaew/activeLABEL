@@ -616,22 +616,89 @@ export async function fetchOAuthProviders(): Promise<OAuthProviderInfo[]> {
   }
 }
 
+export async function startStudioOAuth(
+  provider: OAuthProviderId,
+  rememberMe = true,
+): Promise<{ authUrl: string }> {
+  const res = await studioFetch<{ ok: true; authUrl: string }>('/api/v2/studio/oauth/start', {
+    method: 'POST',
+    body: { provider, rememberMe },
+  });
+  if (!res.authUrl) throw new Error('OAuth authorization URL is missing.');
+  return { authUrl: res.authUrl };
+}
+
+const oauthExchangeCache = new Map<string, Promise<StudioSession>>();
+
+export function exchangeStudioOAuthCode(code: string): Promise<StudioSession> {
+  const cleanCode = String(code || '').trim();
+  const cached = oauthExchangeCache.get(cleanCode);
+  if (cached) return cached;
+
+  const promise = (async () => {
+    const res = await studioFetch<{
+      ok: true;
+      token: string;
+      expiresAt?: number;
+      user: StudioUser;
+      org: StudioOrg;
+      entitlements: StudioEntitlements;
+      provider: OAuthProviderId;
+      rememberMe?: boolean;
+    }>('/api/v2/studio/oauth/exchange', {
+      method: 'POST',
+      body: { code: cleanCode },
+    });
+
+    if (res.org.customerId) {
+      saveTelemetrySettings({
+        customerId: res.org.customerId,
+        customerName: res.org.name,
+      });
+    }
+    const rememberMe = res.rememberMe !== false;
+    const session: StudioSession = {
+      mode: 'account',
+      token: res.token,
+      user: res.user,
+      org: res.org,
+      entitlements: res.entitlements,
+      provider: res.provider,
+      localOnly: false,
+      rememberMe,
+      expiresAt: res.expiresAt,
+    };
+    saveStudioSession(session);
+    return session;
+  })();
+
+  oauthExchangeCache.set(cleanCode, promise);
+  promise.catch(() => {
+    if (oauthExchangeCache.get(cleanCode) === promise) oauthExchangeCache.delete(cleanCode);
+  });
+  return promise;
+}
+
 export async function completeOAuthLogin(payload: {
   provider: OAuthProviderId;
   email: string;
   fullName: string;
   companyName?: string;
+  rememberMe?: boolean;
 }): Promise<StudioSession> {
+  const rememberMe = payload.rememberMe !== false;
   const res = await studioFetch<{
     ok: true;
     token: string;
+    expiresAt?: number;
     user: StudioUser;
     org: StudioOrg;
     entitlements: StudioEntitlements;
     provider: OAuthProviderId;
+    rememberMe?: boolean;
   }>('/api/v2/studio/oauth/complete', {
     method: 'POST',
-    body: payload,
+    body: { ...payload, rememberMe },
   });
 
   if (res.org.customerId) {
@@ -648,6 +715,8 @@ export async function completeOAuthLogin(payload: {
     entitlements: res.entitlements,
     provider: res.provider,
     localOnly: false,
+    rememberMe,
+    expiresAt: res.expiresAt,
   };
   saveStudioSession(session);
   return session;

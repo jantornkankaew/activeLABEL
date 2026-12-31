@@ -24,8 +24,8 @@ import { resolveObjectContent } from '../editor/dataBinding';
 import { BrandLogo } from '../editor/BrandLogo';
 import { LabelSvgRenderer } from '../editor/LabelSvgRenderer';
 import { buildMultiAcrossDocument, validatePaperAndLabelLayout } from '../editor/paperLayout';
-import { analyzePrintQuality } from '../editor/printQualityAnalyzer';
-import type { LabelDocument } from '../types';
+import { analyzePrintQuality, buildBarcodeDpiFitPlan } from '../editor/printQualityAnalyzer';
+import type { Command, LabelDocument } from '../types';
 import './print-dialog.css';
 
 interface PrintDialogProps {
@@ -34,6 +34,7 @@ interface PrintDialogProps {
   canBatchPrint?: boolean;
   onRequestUpgrade?: (reason: string) => void;
   onClose: () => void;
+  onApplyBarcodeFit?: (commands: Command[]) => void | Promise<void>;
   onAdvanceSerialStarts?: (updates: Record<string, number>) => void;
 }
 
@@ -193,6 +194,7 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
   canBatchPrint = true,
   onRequestUpgrade,
   onClose,
+  onApplyBarcodeFit,
   onAdvanceSerialStarts,
 }) => {
   const [rightTab, setRightTab] = useState<'prompts' | 'batch' | 'calibration'>('prompts');
@@ -465,6 +467,10 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
   const qualityReport = useMemo(
     () => analyzePrintQuality(resolvedDoc, resolvedDoc.settings.dpi || 203),
     [resolvedDoc],
+  );
+  const dpiFitPlan = useMemo(
+    () => buildBarcodeDpiFitPlan(resolvedDoc, qualityReport.dpi),
+    [resolvedDoc, qualityReport.dpi],
   );
 
   // Large preview paper geometry scaled generously to fit stage
@@ -1468,6 +1474,33 @@ export const PrintDialog: React.FC<PrintDialogProps> = ({
                             • <strong>{iss.elementName}</strong>: {iss.message} — {iss.suggestion}
                           </div>
                         ))}
+                        {dpiFitPlan.commands.length > 0 && onApplyBarcodeFit && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void onApplyBarcodeFit(dpiFitPlan.commands);
+                            }}
+                            style={{
+                              alignSelf: 'flex-start',
+                              height: 'auto',
+                              minHeight: 28,
+                              marginTop: 4,
+                              padding: '6px 10px',
+                              borderRadius: 8,
+                              border: '1px solid #008cd2',
+                              background: '#008cd2',
+                              color: '#ffffff',
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 5,
+                            }}
+                          >
+                            <RefreshCw size={12} />
+                            คำนวณใหม่ให้เหมาะกับ {qualityReport.dpi} DPI ({dpiFitPlan.fixes.length} บาร์โค้ด)
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

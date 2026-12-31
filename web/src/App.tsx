@@ -6,13 +6,19 @@ import {
   AlignCenterVertical,
   AlignLeft,
   AlignRight,
+  ArrowDownToLine,
+  ArrowUpToLine,
   BarChart3,
   Barcode,
+  ClipboardPaste,
   Cloud,
+  Contrast,
   Copy,
+  CopyPlus,
   Download,
   Eye,
   EyeOff,
+  FolderOpen,
   Grid2X2,
   HardDrive,
   History,
@@ -30,8 +36,10 @@ import {
   QrCode,
   Radio,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Save,
+  Scissors,
   Shapes,
   ShieldCheck,
   SlidersHorizontal,
@@ -47,6 +55,7 @@ import {
   aiPropose,
   aiProposeReference,
   applyDppLabel,
+  bumpDocumentRevision,
   executeCommands,
   fetchWorkspaceState,
   getAiStatus,
@@ -63,17 +72,34 @@ import { DeleteConfirmDialog } from './editor/DeleteConfirmDialog';
 import { DppDialog } from './editor/DppDialog';
 import { FontPickerDropdown } from './editor/FontPickerDropdown';
 import { computeAutoHriFontMm, fromMm } from './editor/anchorUtils';
-import { buildThaiFdaSvg, extractThaiFdaNumber, symbolToDataUrl } from './editor/symbols';
+import { isRetailBarcodeSymbology } from './editor/barcodeSvg';
+import {
+  buildThaiFdaSvg,
+  DEFAULT_THAI_GDA,
+  extractThaiFdaNumber,
+  extractThaiGdaValues,
+  symbolToDataUrl,
+  THAI_GDA_STYLES,
+} from './editor/symbols';
 import { Inspector } from './editor/Inspector';
+import { ContextMenu, type ContextMenuItem } from './editor/ContextMenu';
 import { LabelCanvas } from './editor/LabelCanvas';
 import { resolveDataBinding } from './editor/dataBinding';
 import { buildMultiAcrossDocument, validatePaperAndLabelLayout } from './editor/paperLayout';
-import { analyzePrintQuality } from './editor/printQualityAnalyzer';
+import { analyzePrintQuality, buildBarcodeDpiFitPlan, buildOverlapAutoFixCommand } from './editor/printQualityAnalyzer';
 import { BrandLogo } from './editor/BrandLogo';
 import { SymbolPickerPopover } from './editor/SymbolPickerPopover';
 import { SelectField } from './components/SelectField';
 import { NumberField } from './components/NumberField';
 import { StartScreen, dedupeRecentJobs, type RecentJobEntry } from './editor/StartScreen';
+import {
+  clearSaveDirectory,
+  pickSaveDirectory,
+  restoreSaveDirectory,
+  supportsDirectoryPicker,
+  writeLabelFile,
+  type LocalDirectoryHandle,
+} from './editor/localFolder';
 import { VersionHistoryModal } from './editor/VersionHistoryModal';
 import { PlatformToolsDialog } from './editor/PlatformToolsDialog';
 import { PrintDialog } from './printing/PrintDialog';
@@ -86,6 +112,7 @@ import {
   STUDIO_SESSION_KEY,
   createGuestSession,
   deleteCloudLabel,
+  exchangeStudioOAuthCode,
   hasStudioFeature,
   listCloudLabels,
   loadStudioSession,
@@ -127,6 +154,49 @@ function runSmoothTransition(update: () => void, dir: 'forward' | 'back' = 'forw
   }
 }
 
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  OAUTH_CANCELLED: 'ยกเลิกการเข้าสู่ระบบด้วย Google แล้ว',
+  OAUTH_NOT_CONFIGURED:
+    'Google Sign-In ยังไม่ได้ตั้งค่าบนเซิร์ฟเวอร์ กรุณาตั้งค่า GOOGLE_CLIENT_ID และ GOOGLE_CLIENT_SECRET',
+  OAUTH_STATE_INVALID: 'เซสชัน Google หมดอายุหรือไม่ถูกต้อง กรุณากดเข้าสู่ระบบด้วย Google อีกครั้ง',
+  OAUTH_STATE_EXPIRED: 'เซสชัน Google หมดอายุ กรุณากดเข้าสู่ระบบด้วย Google อีกครั้ง',
+  OAUTH_EMAIL_UNVERIFIED: 'อีเมล Google นี้ยังไม่ได้รับการยืนยัน',
+  OAUTH_EXCHANGE_FAILED: 'ไม่สามารถยืนยันตัวตนกับ Google ได้ กรุณาลองใหม่อีกครั้ง',
+  OAUTH_PROFILE_FAILED: 'ไม่สามารถอ่านข้อมูลบัญชี Google ได้ กรุณาลองใหม่อีกครั้ง',
+  OAUTH_CODE_INVALID: 'รหัสเข้าสู่ระบบหมดอายุ กรุณากดเข้าสู่ระบบด้วย Google อีกครั้ง',
+  OAUTH_VERIFICATION_REQUIRED:
+    'อีเมลนี้มีบัญชีรหัสผ่านอยู่แล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่าน หรือใช้ Google ที่ผูกกับบัญชีเดิม',
+};
+
+function describeOAuthError(code: string | null): string {
+  if (!code) return 'เข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง';
+  return OAUTH_ERROR_MESSAGES[code] || 'เข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง';
+}
+
+function readOAuthRedirectParams(): { code: string | null; error: string | null } {
+  try {
+    const url = new URL(window.location.href);
+    const code = url.searchParams.get('oauth_code');
+    const error = url.searchParams.get('oauth_error');
+    return { code: code || null, error: error || null };
+  } catch {
+    return { code: null, error: null };
+  }
+}
+
+function clearOAuthRedirectParams() {
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('oauth_code') && !url.searchParams.has('oauth_error')) return;
+    url.searchParams.delete('oauth_code');
+    url.searchParams.delete('oauth_error');
+    url.searchParams.delete('oauth_provider');
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // ignore history errors
+  }
+}
+
 function summarizeCommands(commands: Command[], doc?: LabelDocument | null): string {
   const parts: string[] = [];
   for (const c of commands) {
@@ -157,6 +227,8 @@ function downloadFile(filename: string, content: string, mime: string) {
 export const App: React.FC = () => {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const studioRef = useRef<HTMLElement | null>(null);
+  const [initialOAuth] = useState(() => readOAuthRedirectParams());
+  const [oauthExchanging, setOAuthExchanging] = useState<boolean>(() => Boolean(initialOAuth.code));
   const [viewportSize, setViewportSize] = useState({ width: 1000, height: 600 });
   const [docState, setDocState] = useState<DocumentStateDto | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -169,6 +241,15 @@ export const App: React.FC = () => {
   const [aiStatus, setAiStatus] = useState<AiStatusDto>({ configured: false });
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
+  const [lastTouchedId, setLastTouchedId] = useState<string | null>(null);
+  const [clipboardObj, setClipboardObj] = useState<LabelObject | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    objectId: string | null;
+    mmX?: number;
+    mmY?: number;
+  } | null>(null);
   const [layersOpen, setLayersOpen] = useState(false);
   const [symbolsOpen, setSymbolsOpen] = useState(false);
   const [showSupplyModal, setShowSupplyModal] = useState(false);
@@ -198,6 +279,12 @@ export const App: React.FC = () => {
   const [saveLocation, setSaveLocation] = useState<'local' | 'cloud'>('local');
   const [saveNameDraft, setSaveNameDraft] = useState('');
   const [saveTargetDraft, setSaveTargetDraft] = useState<'local' | 'cloud'>('local');
+  const [saveDirHandle, setSaveDirHandle] = useState<LocalDirectoryHandle | null>(null);
+  const [saveDirError, setSaveDirError] = useState<string | null>(null);
+  const [saveModalError, setSaveModalError] = useState<string | null>(null);
+  const [saveFolderBusy, setSaveFolderBusy] = useState(false);
+  const [saveBusy, setSaveBusy] = useState(false);
+  const folderWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [showPrintDialog, setShowPrintDialog] = useState(false);
   const [authorName, setAuthorName] = useState<string>(() => {
     try {
@@ -241,6 +328,14 @@ export const App: React.FC = () => {
   });
 
   useEffect(() => {
+    restoreSaveDirectory()
+      .then((handle) => {
+        if (handle) setSaveDirHandle(handle);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     Promise.all([getDocumentState(), fetchWorkspaceState()])
       .then(async ([localDto, remoteWs]) => {
         let finalDto = localDto;
@@ -277,56 +372,93 @@ export const App: React.FC = () => {
     getAiStatus().then(setAiStatus).catch(() => {});
 
     // Strict server-side session verification on every app launch (zero flash of Studio if revoked/cancelled/locked)
-    const cached = loadStudioSession();
-    if (cached && cached.mode === 'account' && cached.token) {
+    if (initialOAuth.error) {
+      clearOAuthRedirectParams();
+      setOAuthExchanging(false);
+      setSessionVerifying(false);
+      setStudioSession(null);
+      setShowStartScreen(true);
+      setShowAuthModal(false);
+      setAuthNotice(describeOAuthError(initialOAuth.error));
+      setAuthModalTab('login');
+      setUnauthView('auth');
+    } else if (initialOAuth.code) {
+      clearOAuthRedirectParams();
       lastVerifyAtRef.current = Date.now();
-      refreshStudioSession(cached)
-        .then(async (nextSession) => {
-          setStudioSession(nextSession);
+      exchangeStudioOAuthCode(initialOAuth.code)
+        .then((sess) => {
           setAuthNotice(null);
-          setSessionVerifying(false);
-          if (!nextSession.localOnly) {
-            try {
-              const { labels, entitlements } = await listCloudLabels(nextSession);
-              setStudioSession((prev) => (prev ? { ...prev, entitlements, localOnly: false } : prev));
-              if (labels.length > 0) {
-                setRecentJobs((prev) => {
-                  const cloudEntries: RecentJobEntry[] = labels.map((l) => ({
-                    id: l.id,
-                    updatedAt: l.updatedAt * 1000,
-                    source: 'cloud',
-                    isDraft: false,
-                    doc: l.doc,
-                  }));
-                  const merged = dedupeRecentJobs([...cloudEntries, ...prev]).slice(0, 50);
-                  try {
-                    localStorage.setItem('activelable.recent.v2', JSON.stringify(merged));
-                  } catch {
-                    // ignore
-                  }
-                  return merged;
-                });
-              }
-            } catch {
-              // ignore transient label sync errors
-            }
-          }
+          setOAuthExchanging(false);
+          setUnauthView('landing');
+          setShowStartScreen(true);
+          void syncAfterAuth(sess);
         })
         .catch((err) => {
-          const msg =
-            err instanceof Error && err.message
-              ? err.message
-              : 'เซสชันหมดอายุหรือถูกยกเลิก กรุณาเข้าสู่ระบบใหม่';
           setStudioSession(null);
+          setOAuthExchanging(false);
+          setSessionVerifying(false);
           setShowStartScreen(true);
           setShowAuthModal(false);
-          setAuthNotice(msg);
+          setAuthNotice(
+            err instanceof Error && err.message
+              ? err.message
+              : 'เข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+          );
           setAuthModalTab('login');
           setUnauthView('auth');
-          setSessionVerifying(false);
         });
     } else {
-      setSessionVerifying(false);
+      const cached = loadStudioSession();
+      if (cached && cached.mode === 'account' && cached.token) {
+        lastVerifyAtRef.current = Date.now();
+        refreshStudioSession(cached)
+          .then(async (nextSession) => {
+            setStudioSession(nextSession);
+            setAuthNotice(null);
+            setSessionVerifying(false);
+            if (!nextSession.localOnly) {
+              try {
+                const { labels, entitlements } = await listCloudLabels(nextSession);
+                setStudioSession((prev) => (prev ? { ...prev, entitlements, localOnly: false } : prev));
+                if (labels.length > 0) {
+                  setRecentJobs((prev) => {
+                    const cloudEntries: RecentJobEntry[] = labels.map((l) => ({
+                      id: l.id,
+                      updatedAt: l.updatedAt * 1000,
+                      source: 'cloud',
+                      isDraft: false,
+                      doc: l.doc,
+                    }));
+                    const merged = dedupeRecentJobs([...cloudEntries, ...prev]).slice(0, 50);
+                    try {
+                      localStorage.setItem('activelable.recent.v2', JSON.stringify(merged));
+                    } catch {
+                      // ignore
+                    }
+                    return merged;
+                  });
+                }
+              } catch {
+                // ignore transient label sync errors
+              }
+            }
+          })
+          .catch((err) => {
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : 'เซสชันหมดอายุหรือถูกยกเลิก กรุณาเข้าสู่ระบบใหม่';
+            setStudioSession(null);
+            setShowStartScreen(true);
+            setShowAuthModal(false);
+            setAuthNotice(msg);
+            setAuthModalTab('login');
+            setUnauthView('auth');
+            setSessionVerifying(false);
+          });
+      } else {
+        setSessionVerifying(false);
+      }
     }
   }, []);
 
@@ -387,7 +519,7 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const syncAfterAuth = async (session: StudioSession) => {
+  async function syncAfterAuth(session: StudioSession) {
     setStudioSession(session);
     setAuthNotice(null);
     setSessionVerifying(false);
@@ -419,7 +551,7 @@ export const App: React.FC = () => {
         // graceful local fallback
       }
     }
-  };
+  }
 
   const handleDeleteRecentJob = async (jobId: string) => {
     setRecentJobs((prev) => {
@@ -610,45 +742,178 @@ export const App: React.FC = () => {
     });
   };
 
+  const createCheckpoint = async (
+    meta: { author: string; source: LabelVersionEntry['source']; summary: string },
+    opts?: { source?: 'local' | 'cloud'; isDraft?: boolean },
+  ) => {
+    const checkpoint = await bumpDocumentRevision();
+    setDocState(checkpoint);
+    syncRecentDoc(checkpoint.document, opts?.source ?? saveLocation, meta, {
+      isDraft: opts?.isDraft ?? false,
+    });
+    return checkpoint.document;
+  };
+
+  const queueFolderWrite = (
+    handle: LocalDirectoryHandle,
+    doc: LabelDocument,
+    titleHint?: string,
+    requestPermission = true,
+  ): Promise<{ fileName: string; directoryName: string }> => {
+    const run = folderWriteQueueRef.current.then(() =>
+      writeLabelFile(handle, titleHint || doc.title, doc, { requestPermission }),
+    );
+    folderWriteQueueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  const writeToChosenFolderIfAvailable = (doc: LabelDocument, titleHint?: string) => {
+    if (!saveDirHandle || saveLocation !== 'local') return;
+    const handle = saveDirHandle;
+    void queueFolderWrite(handle, doc, titleHint, false)
+      .then(() => {
+        setSaveDirError(null);
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('ไม่ได้รับสิทธิ์')) return;
+        setSaveDirError(msg);
+      });
+  };
+
+  const chooseSaveFolder = async () => {
+    setSaveDirError(null);
+    setSaveModalError(null);
+    setSaveFolderBusy(true);
+    try {
+      const handle = await pickSaveDirectory();
+      if (!handle) return;
+      setSaveDirHandle(handle);
+      setSaveTargetDraft('local');
+    } catch (err) {
+      setSaveDirError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaveFolderBusy(false);
+    }
+  };
+
+  const resetSaveFolder = async () => {
+    await clearSaveDirectory().catch(() => {});
+    setSaveDirHandle(null);
+    setSaveDirError(null);
+  };
+
   const commit = async (
     commands: Command[],
     versionOverride?: { author: string; source: LabelVersionEntry['source']; summary: string },
   ) => {
     try {
       setErrorBanner(null);
-      const prevDoc = docState?.document ?? null;
+      const lastCmd = [...commands].reverse().find((c) => c.op === 'add' || c.op === 'update');
+      if (lastCmd) {
+        setLastTouchedId(lastCmd.op === 'add' ? lastCmd.object.id : lastCmd.id);
+      }
       const next = await executeCommands(commands);
-      setDocState(next);
-      if (isSavedFile) {
-        syncRecentDoc(next.document, saveLocation, versionOverride ?? {
-          author: authorName.trim() || 'Operator',
-          source: 'manual',
-          summary: summarizeCommands(commands, prevDoc),
-        }, { isDraft: false });
+      if (versionOverride && isSavedFile) {
+        // Major checkpoint only: advance the revision and store a version snapshot.
+        // The edit itself is still one fine-grained undo step (executeCommands above).
+        const checkpointDoc = await createCheckpoint(versionOverride);
+        writeToChosenFolderIfAvailable(checkpointDoc);
       } else {
-        setHasUnsavedChanges(true);
+        setDocState(next);
+        if (isSavedFile) {
+          // Silent autosave: keep recent/workspace document current without new revisions.
+          syncRecentDoc(next.document, saveLocation, undefined, { isDraft: false });
+          writeToChosenFolderIfAvailable(next.document);
+        } else {
+          setHasUnsavedChanges(true);
+        }
       }
     } catch (e) {
       setErrorBanner(String(e));
     }
   };
 
-  const duplicateSelected = () => {
-    if (!selectedObj || !activeDoc) return;
-    const id = `${selectedObj.kind}-${Date.now()}`;
+  const duplicateSelected = (target: LabelObject | null = selectedObj) => {
+    if (!target || !activeDoc) return;
+    const id = `${target.kind}-${Date.now()}`;
     const copy: LabelObject = {
-      ...structuredClone(selectedObj),
+      ...structuredClone(target),
       id,
-      name: `${selectedObj.name} copy`,
-      x: Math.min(activeDoc.width - selectedObj.width, selectedObj.x + 2),
-      y: Math.min(activeDoc.height - selectedObj.height, selectedObj.y + 2),
+      name: `${target.name} copy`,
+      x: Math.min(Math.max(0, activeDoc.width - target.width), target.x + 2),
+      y: Math.min(Math.max(0, activeDoc.height - target.height), target.y + 2),
       locked: false,
     };
     commit([{ op: 'add', object: copy }]);
     setSelectedId(id);
   };
 
-  // Keyboard shortcuts: Undo/Redo, Duplicate, Delete, Arrow nudge
+  const copyObject = (target: LabelObject | null = selectedObj) => {
+    if (!target) return;
+    setClipboardObj(structuredClone(target));
+  };
+
+  const cutObject = (target: LabelObject | null = selectedObj) => {
+    if (!target || target.locked) return;
+    setClipboardObj(structuredClone(target));
+    commit([{ op: 'remove', id: target.id }]);
+    if (selectedId === target.id) {
+      setSelectedId(null);
+      setPropertiesOpen(false);
+    }
+  };
+
+  const pasteClipboard = (atMm?: { x: number; y: number }) => {
+    if (!clipboardObj || !activeDoc) return;
+    const id = `${clipboardObj.kind}-${Date.now()}`;
+    const w = clipboardObj.width;
+    const h = clipboardObj.height;
+    const rawX = atMm ? atMm.x - w / 2 : clipboardObj.x + 3;
+    const rawY = atMm ? atMm.y - h / 2 : clipboardObj.y + 3;
+    const x = Number(Math.max(0, Math.min(Math.max(0, activeDoc.width - w), rawX)).toFixed(2));
+    const y = Number(Math.max(0, Math.min(Math.max(0, activeDoc.height - h), rawY)).toFixed(2));
+    const pasted: LabelObject = {
+      ...structuredClone(clipboardObj),
+      id,
+      name: clipboardObj.name.endsWith(' copy') ? clipboardObj.name : `${clipboardObj.name} copy`,
+      x,
+      y,
+      locked: false,
+    };
+    commit([{ op: 'add', object: pasted }]);
+    setSelectedId(id);
+  };
+
+  const bringObjectToFront = (target: LabelObject) => {
+    if (!activeDoc) return;
+    const idx = activeDoc.objects.findIndex((o) => o.id === target.id);
+    if (idx === -1 || idx >= activeDoc.objects.length - 1) return;
+    commit([
+      { op: 'remove', id: target.id },
+      { op: 'add', object: structuredClone(target) },
+    ]);
+  };
+
+  const sendObjectToBack = (target: LabelObject) => {
+    if (!activeDoc) return;
+    const idx = activeDoc.objects.findIndex((o) => o.id === target.id);
+    if (idx <= 0) return;
+    const others = activeDoc.objects
+      .filter((o) => o.id !== target.id)
+      .map((o) => structuredClone(o));
+    commit([
+      ...others.map((o) => ({ op: 'remove' as const, id: o.id })),
+      { op: 'remove' as const, id: target.id },
+      { op: 'add' as const, object: structuredClone(target) },
+      ...others.map((o) => ({ op: 'add' as const, object: o })),
+    ]);
+  };
+
+  // Keyboard shortcuts: Undo/Redo, Cut/Copy/Paste, Duplicate, Delete, Arrow nudge
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && pendingPlacement) {
@@ -668,9 +933,33 @@ export const App: React.FC = () => {
         return;
       }
 
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selectedObj) {
+        const selText = window.getSelection()?.toString();
+        if (!selText) {
+          e.preventDefault();
+          copyObject(selectedObj);
+          return;
+        }
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x' && selectedObj && !selectedObj.locked) {
+        const selText = window.getSelection()?.toString();
+        if (!selText) {
+          e.preventDefault();
+          cutObject(selectedObj);
+          return;
+        }
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v' && clipboardObj) {
+        e.preventDefault();
+        pasteClipboard();
+        return;
+      }
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && selectedObj) {
         e.preventDefault();
-        duplicateSelected();
+        duplicateSelected(selectedObj);
         return;
       }
 
@@ -701,13 +990,13 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  if (sessionVerifying) {
+  if (sessionVerifying || oauthExchanging) {
     return (
       <div className="sa-verify-screen" role="status" aria-live="polite">
         <BrandLogo />
         <div className="sa-verify-spinner" aria-hidden="true" />
         <span style={{ fontSize: 13.5, fontWeight: 500, color: '#475569' }}>
-          กำลังตรวจสอบสถานะบัญชี...
+          {oauthExchanging ? 'กำลังเข้าสู่ระบบด้วย Google...' : 'กำลังตรวจสอบสถานะบัญชี...'}
         </span>
       </div>
     );
@@ -833,6 +1122,7 @@ export const App: React.FC = () => {
             } else if (options?.isDraft) {
               setIsSavedFile(false);
               setHasUnsavedChanges(true);
+              syncRecentDoc(doc, source, undefined, { isDraft: true });
             } else {
               setIsSavedFile(true);
               setHasUnsavedChanges(false);
@@ -1026,7 +1316,15 @@ export const App: React.FC = () => {
                 display: 'inline-block',
               }}
             />
-            <span>บันทึกอัตโนมัติ ({saveLocation === 'cloud' ? 'Cloud' : 'Local'})</span>
+            <span>
+              บันทึกอัตโนมัติ (
+              {saveLocation === 'cloud'
+                ? 'Cloud'
+                : saveDirHandle
+                  ? `Local · ${saveDirHandle.name}`
+                  : 'Local'}
+              )
+            </span>
           </span>
         ) : (
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -1056,6 +1354,7 @@ export const App: React.FC = () => {
                 setSaveModalMode('save');
                 setSaveNameDraft(activeDoc.title);
                 setSaveTargetDraft(saveLocation);
+                setSaveModalError(null);
                 setShowSaveModal(true);
               }}
             >
@@ -1129,6 +1428,7 @@ export const App: React.FC = () => {
                 setSaveModalMode('saveAs');
                 setSaveNameDraft(`${activeDoc.title} (Copy)`);
                 setSaveTargetDraft(saveLocation);
+                setSaveModalError(null);
                 setShowSaveModal(true);
               }}
             >
@@ -1379,6 +1679,18 @@ export const App: React.FC = () => {
           <SymbolPickerPopover
             onClose={() => setSymbolsOpen(false)}
             onSelectSymbol={(sym, dataUrl) => {
+              if (sym.id.startsWith('thai-gda-')) {
+                const gda = extractThaiGdaValues(dataUrl) || DEFAULT_THAI_GDA;
+                armPlacement('gda', 'GDA 4 กระป๋อง', {
+                  name: 'GDA 4 กระป๋อง',
+                  content: `GDA ${gda.energyKcal}kcal / น้ำตาล ${gda.sugarG}g / ไขมัน ${gda.fatG}g / โซเดียม ${gda.sodiumMg}mg`,
+                  fontName: 'Noto Sans Thai',
+                  gda,
+                  width: 44,
+                  height: 22,
+                });
+                return;
+              }
               const isWideFda = sym.id === 'fda-thai' || sym.id === 'fda-thai-blank';
               armPlacement('image', sym.name.split(' (')[0], {
                 name: sym.name.split(' (')[0],
@@ -1398,7 +1710,10 @@ export const App: React.FC = () => {
           isPreview={Boolean(pendingProposal)}
           aiHighlights={activeAiHighlights}
           pendingPlacement={pendingPlacement}
-          onSelect={(id) => setSelectedId(id)}
+          onSelect={(id) => {
+            setSelectedId(id);
+            if (!id) setPropertiesOpen(false);
+          }}
           onOpenProperties={(id) => {
             setSelectedId(id);
             setPropertiesOpen(true);
@@ -1406,6 +1721,12 @@ export const App: React.FC = () => {
           onOpenSize={() => {
             setSelectedId(null);
             setPropertiesOpen(true);
+          }}
+          onObjectContextMenu={(id, clientX, clientY) => {
+            setContextMenu({ x: clientX, y: clientY, objectId: id });
+          }}
+          onCanvasContextMenu={(clientX, clientY, mmX, mmY) => {
+            setContextMenu({ x: clientX, y: clientY, objectId: null, mmX, mmY });
           }}
           onCursorMove={setCursorPos}
           onPlacePending={(x, y) => {
@@ -1457,6 +1778,7 @@ export const App: React.FC = () => {
           </button>
           {(() => {
             const report = analyzePrintQuality(activeDoc);
+            const dpiFitPlan = buildBarcodeDpiFitPlan(activeDoc, report.dpi);
             const hasErr = report.errorCount > 0;
             const totalIssues = report.issues.length;
             return (
@@ -1527,41 +1849,124 @@ export const App: React.FC = () => {
                         <X size={14} />
                       </button>
                     </div>
+                    {dpiFitPlan.commands.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void commit(dpiFitPlan.commands);
+                          }}
+                          style={{
+                            height: 'auto',
+                            minHeight: 34,
+                            padding: '8px 12px',
+                            borderRadius: 8,
+                            border: '1px solid #008cd2',
+                            background: '#008cd2',
+                            color: '#ffffff',
+                            fontSize: 12,
+                            fontWeight: 700,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 6,
+                          }}
+                        >
+                          <RefreshCw size={13} />
+                          คำนวณใหม่ให้เหมาะกับ {report.dpi} DPI ({dpiFitPlan.fixes.length} บาร์โค้ด)
+                        </button>
+                        <div style={{ fontSize: 10.5, color: '#475569', lineHeight: 1.45 }}>
+                          {dpiFitPlan.fixes
+                            .map(
+                              (f) =>
+                                `${f.objectName}: ${f.width.toFixed(2)} mm (${f.dots} dots/mod${f.is2d ? ' · 2D' : ''})`,
+                            )
+                            .join(' · ')}
+                        </div>
+                      </>
+                    )}
                     {report.ok ? (
                       <div style={{ fontSize: 12, color: '#15803d', background: '#f0fdf4', padding: '8px 10px', borderRadius: 8, border: '1px solid #bbf7d0' }}>
                         ทุกวัตถุมีความละเอียดและระยะปลอดภัยเหมาะกับการพิมพ์ที่ {report.dpi} DPI แล้วครับ
                       </div>
                     ) : (
-                      report.issues.map((issue, idx) => (
-                        <button
-                          key={`${issue.elementId}-${issue.code}-${idx}`}
-                          type="button"
-                          onClick={() => {
-                            setSelectedId(issue.elementId);
-                            setPropertiesOpen(true);
-                            setShowQualityPopover(false);
-                          }}
-                          style={{
-                            height: 'auto',
-                            minHeight: 0,
-                            padding: '8px 10px',
-                            borderRadius: 8,
-                            border: issue.severity === 'error' ? '1px solid #fecaca' : '1px solid #fde68a',
-                            background: issue.severity === 'error' ? '#fef2f2' : '#fffbeb',
-                            textAlign: 'left',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'stretch',
-                            gap: 2,
-                          }}
-                        >
-                          <span style={{ fontSize: 11.5, fontWeight: 700, color: issue.severity === 'error' ? '#b91c1c' : '#92400e' }}>
-                            {issue.severity === 'error' ? '✕' : '⚠'} {issue.elementName} · {issue.code}
-                          </span>
-                          <span style={{ fontSize: 11, color: '#334155', lineHeight: 1.4 }}>{issue.message}</span>
-                          <span style={{ fontSize: 10.5, color: '#0369a1' }}>แนะนำ: {issue.suggestion}</span>
-                        </button>
-                      ))
+                      report.issues.map((issue, idx) => {
+                        const fixTargetId =
+                          issue.code === 'BARCODE_OVERLAP' &&
+                          issue.relatedId &&
+                          lastTouchedId === issue.relatedId
+                            ? issue.relatedId
+                            : issue.elementId;
+                        const overlapFixCmd =
+                          issue.code === 'BARCODE_OVERLAP'
+                            ? buildOverlapAutoFixCommand(activeDoc, fixTargetId)
+                            : null;
+                        return (
+                          <div
+                            key={`${issue.elementId}-${issue.code}-${idx}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              setSelectedId(issue.elementId);
+                              setPropertiesOpen(true);
+                              setShowQualityPopover(false);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedId(issue.elementId);
+                                setPropertiesOpen(true);
+                                setShowQualityPopover(false);
+                              }
+                            }}
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              border: issue.severity === 'error' ? '1px solid #fecaca' : '1px solid #fde68a',
+                              background: issue.severity === 'error' ? '#fef2f2' : '#fffbeb',
+                              textAlign: 'left',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              alignItems: 'stretch',
+                              gap: 4,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ fontSize: 11.5, fontWeight: 700, color: issue.severity === 'error' ? '#b91c1c' : '#92400e' }}>
+                                {issue.severity === 'error' ? '✕' : '⚠'} {issue.elementName} · {issue.code}
+                              </span>
+                              {overlapFixCmd && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void commit([overlapFixCmd]);
+                                    setSelectedId(fixTargetId);
+                                  }}
+                                  style={{
+                                    height: 'auto',
+                                    minHeight: 22,
+                                    padding: '2px 8px',
+                                    borderRadius: 999,
+                                    border: '1px solid #008cd2',
+                                    background: '#008cd2',
+                                    color: '#ffffff',
+                                    fontSize: 10.5,
+                                    fontWeight: 600,
+                                    lineHeight: 1.2,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  Fix it
+                                </button>
+                              )}
+                            </div>
+                            <span style={{ fontSize: 11, color: '#334155', lineHeight: 1.4 }}>{issue.message}</span>
+                            <span style={{ fontSize: 10.5, color: '#0369a1' }}>แนะนำ: {issue.suggestion}</span>
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                 )}
@@ -1753,6 +2158,15 @@ export const App: React.FC = () => {
                 >
                   <u>U</u>
                 </button>
+                <button
+                  className={`context-prop-btn ${selectedObj.inverted ? 'chosen' : ''}`}
+                  title="Inverse (พื้นดำตัวขาว)"
+                  aria-label="Toggle inverse background"
+                  disabled={selectedObj.locked}
+                  onClick={() => updateSelected({ inverted: !selectedObj.inverted })}
+                >
+                  <Contrast size={13} />
+                </button>
                 <span className="context-divider" />
                 <button
                   className={`context-prop-btn ${selectedObj.autoSize !== false ? 'chosen' : ''}`}
@@ -1824,7 +2238,9 @@ export const App: React.FC = () => {
                   value={selectedObj.content}
                   onChange={(e) => updateSelected({ content: e.target.value })}
                 />
-                {selectedObj.symbology !== 'qrcode' && selectedObj.symbology !== 'datamatrix' && (
+                {selectedObj.symbology !== 'qrcode' &&
+                  selectedObj.symbology !== 'datamatrix' &&
+                  selectedObj.symbology !== 'pdf417' && (
                   <>
                     <button
                       className={`context-prop-btn ${selectedObj.showHumanReadable !== false ? 'chosen' : ''}`}
@@ -1835,27 +2251,29 @@ export const App: React.FC = () => {
                     >
                       {selectedObj.showHumanReadable !== false ? <Eye size={14} /> : <EyeOff size={14} />}
                     </button>
-                    {([
-                      { val: 'left', icon: AlignLeft, label: 'Human text left' },
-                      { val: 'center', icon: AlignCenter, label: 'Human text center' },
-                      { val: 'right', icon: AlignRight, label: 'Human text right' },
-                    ] as const).map((al) => {
-                      const Icon = al.icon;
-                      const active = (selectedObj.textAlign ?? 'center') === al.val;
-                      return (
-                        <button
-                          key={al.val}
-                          className={`context-prop-btn ${active ? 'chosen' : ''}`}
-                          title={al.label}
-                          aria-label={al.label}
-                          disabled={selectedObj.locked || selectedObj.showHumanReadable === false}
-                          onClick={() => updateSelected({ textAlign: al.val as TextAlign })}
-                        >
-                          <Icon size={13} />
-                        </button>
-                      );
-                    })}
-                    <NumberField
+                    {!isRetailBarcodeSymbology(selectedObj.symbology) && (
+                      <>
+                        {([
+                          { val: 'left', icon: AlignLeft, label: 'Human text left' },
+                          { val: 'center', icon: AlignCenter, label: 'Human text center' },
+                          { val: 'right', icon: AlignRight, label: 'Human text right' },
+                        ] as const).map((al) => {
+                          const Icon = al.icon;
+                          const active = (selectedObj.textAlign ?? 'center') === al.val;
+                          return (
+                            <button
+                              key={al.val}
+                              className={`context-prop-btn ${active ? 'chosen' : ''}`}
+                              title={al.label}
+                              aria-label={al.label}
+                              disabled={selectedObj.locked || selectedObj.showHumanReadable === false}
+                              onClick={() => updateSelected({ textAlign: al.val as TextAlign })}
+                            >
+                              <Icon size={13} />
+                            </button>
+                          );
+                        })}
+                        <NumberField
                       ariaLabel="Barcode HRI font size"
                       compact
                       min={0.8}
@@ -1890,11 +2308,82 @@ export const App: React.FC = () => {
                     >
                       Auto
                     </button>
+                      </>
+                    )}
                   </>
                 )}
                 <span className="context-divider" />
               </>
             )}
+
+            {selectedObj.kind === 'gda' && (() => {
+              const gda = selectedObj.gda || DEFAULT_THAI_GDA;
+              const patchGda = (patch: Partial<typeof gda>) => {
+                const next = { ...gda, ...patch };
+                updateSelected({
+                  gda: next,
+                  content: `GDA ${next.energyKcal}kcal / น้ำตาล ${next.sugarG}g / ไขมัน ${next.fatG}g / โซเดียม ${next.sodiumMg}mg`,
+                });
+              };
+              return (
+                <>
+                  <SelectField
+                    ariaLabel="GDA Style"
+                    compact
+                    disabled={selectedObj.locked}
+                    style={{ width: 148 }}
+                    value={gda.style || 'canister'}
+                    onChange={(val) => patchGda({ style: val as typeof gda.style })}
+                    options={THAI_GDA_STYLES}
+                  />
+                  <NumberField
+                    ariaLabel="Energy kcal"
+                    compact
+                    min={0}
+                    max={5000}
+                    step={10}
+                    style={{ width: 82 }}
+                    disabled={selectedObj.locked}
+                    value={gda.energyKcal}
+                    onChange={(val) => patchGda({ energyKcal: Math.max(0, Math.round(val)) })}
+                  />
+                  <NumberField
+                    ariaLabel="Sugar g"
+                    compact
+                    min={0}
+                    max={500}
+                    step={1}
+                    style={{ width: 72 }}
+                    disabled={selectedObj.locked}
+                    value={gda.sugarG}
+                    onChange={(val) => patchGda({ sugarG: Math.max(0, Math.round(val)) })}
+                  />
+                  <NumberField
+                    ariaLabel="Fat g"
+                    compact
+                    min={0}
+                    max={500}
+                    step={1}
+                    style={{ width: 72 }}
+                    disabled={selectedObj.locked}
+                    value={gda.fatG}
+                    onChange={(val) => patchGda({ fatG: Math.max(0, Math.round(val)) })}
+                  />
+                  <NumberField
+                    ariaLabel="Sodium mg"
+                    compact
+                    min={0}
+                    max={10000}
+                    step={10}
+                    style={{ width: 82 }}
+                    disabled={selectedObj.locked}
+                    value={gda.sodiumMg}
+                    onChange={(val) => patchGda({ sodiumMg: Math.max(0, Math.round(val)) })}
+                  />
+                  <span className="context-divider" />
+                </>
+              );
+            })()}
 
             {selectedObj.kind === 'image' && (() => {
               const fdaNum = extractThaiFdaNumber(selectedObj.content);
@@ -1958,7 +2447,7 @@ export const App: React.FC = () => {
             <button
               className="context-prop-btn"
               title="Duplicate (Cmd/Ctrl+D)"
-              onClick={duplicateSelected}
+              onClick={() => duplicateSelected()}
             >
               <Copy size={14} />
             </button>
@@ -2104,6 +2593,9 @@ export const App: React.FC = () => {
             setShowPrintDialog(false);
             setUpgradeReason(reason);
           }}
+          onApplyBarcodeFit={(commands) => {
+            void commit(commands);
+          }}
           onAdvanceSerialStarts={(updates) => {
             const cmds: Command[] = [];
             for (const o of activeDoc.objects) {
@@ -2120,11 +2612,7 @@ export const App: React.FC = () => {
               });
             }
             if (cmds.length > 0) {
-              commit(cmds, {
-                author: authorName.trim() || 'Operator',
-                source: 'manual',
-                summary: 'อัปเดตเลข Serial ต่อเนื่องหลังพิมพ์',
-              });
+              void commit(cmds);
             }
           }}
           onClose={() => {
@@ -2149,6 +2637,28 @@ export const App: React.FC = () => {
               localStorage.setItem('activelable.authorName.v1', name);
             } catch {
               // ignore
+            }
+          }}
+          onCreateCheckpoint={async () => {
+            try {
+              const doc = await createCheckpoint(
+                {
+                  author: authorName.trim() || 'Operator',
+                  source: 'manual',
+                  summary: 'บันทึกเวอร์ชันด้วยตนเอง (Manual Checkpoint)',
+                },
+                { source: saveLocation, isDraft: false },
+              );
+              if (saveDirHandle && saveLocation === 'local') {
+                try {
+                  await queueFolderWrite(saveDirHandle, doc, doc.title, true);
+                  setSaveDirError(null);
+                } catch (err) {
+                  setErrorBanner(err instanceof Error ? err.message : String(err));
+                }
+              }
+            } catch (err) {
+              setErrorBanner(err instanceof Error ? err.message : String(err));
             }
           }}
           onRestoreVersion={async (entry) => {
@@ -2204,65 +2714,59 @@ export const App: React.FC = () => {
 
       {showSaveModal && (
         <div
-          className="modal-backdrop"
+          className="sa-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="Save Label File"
-          onPointerDown={(e) => {
+          onClick={(e) => {
             if (e.target === e.currentTarget) setShowSaveModal(false);
-          }}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(15, 23, 42, 0.35)',
-            display: 'grid',
-            placeItems: 'center',
-            zIndex: 95,
-            padding: 16,
           }}
         >
           <div
-            className="modal-card-enter"
-            style={{
-              width: 'min(440px, 100%)',
-              background: '#ffffff',
-              borderRadius: 14,
-              border: '1px solid #e2e8f0',
-              boxShadow: '0 24px 48px rgba(15, 23, 42, 0.18)',
-              padding: 20,
-              display: 'grid',
-              gap: 14,
-            }}
+            className="sa-modal modal-card-enter"
+            style={{ width: 'min(400px, 100%)', padding: 24, gap: 16 }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 15, color: '#0f172a' }}>
-                {saveModalMode === 'saveAs'
-                  ? 'บันทึกเป็นไฟล์ใหม่ (Save As) — เลือกที่เก็บ'
-                  : 'บันทึกไฟล์งานใหม่ — เลือกที่เก็บ'}
-              </strong>
-              <button type="button" className="context-prop-btn" onClick={() => setShowSaveModal(false)}>
+            <div className="sa-head">
+              <h2 className="sa-title" style={{ fontSize: 18 }}>
+                {saveModalMode === 'saveAs' ? 'บันทึกเป็นไฟล์ใหม่' : 'บันทึกไฟล์'}
+              </h2>
+              <button
+                type="button"
+                className="sa-close"
+                onClick={() => setShowSaveModal(false)}
+                aria-label="ปิด"
+              >
                 <X size={16} />
               </button>
             </div>
 
-            <label className="field-stack">
-              <span>ชื่อไฟล์ฉลาก</span>
+            <div className="sa-field">
+              <label htmlFor="save-label-name">ชื่อไฟล์</label>
               <input
+                id="save-label-name"
+                className="sa-input"
                 value={saveNameDraft}
                 onChange={(e) => setSaveNameDraft(e.target.value)}
-                placeholder="ตั้งชื่อไฟล์ฉลาก..."
+                placeholder="ชื่อฉลาก..."
+                autoFocus
               />
-            </label>
+            </div>
 
-            <div className="field-stack">
-              <span>เลือกที่เก็บ</span>
-              <div className="segmented-tabs" role="tablist" aria-label="Save Location">
+            <div className="sa-field">
+              <span style={{ fontSize: 12, fontWeight: 600, color: '#334155' }}>ที่เก็บ</span>
+              <div
+                className="segmented-tabs"
+                role="tablist"
+                aria-label="Save Location"
+                style={{ display: 'flex', width: '100%' }}
+              >
                 <button
                   type="button"
                   role="tab"
                   aria-selected={saveTargetDraft === 'local'}
                   className={`segmented-tab ${saveTargetDraft === 'local' ? 'active' : ''}`}
                   onClick={() => setSaveTargetDraft('local')}
+                  style={{ flex: 1, justifyContent: 'center' }}
                 >
                   <HardDrive size={14} />
                   <span>Local Workspace</span>
@@ -2273,80 +2777,158 @@ export const App: React.FC = () => {
                   aria-selected={saveTargetDraft === 'cloud'}
                   className={`segmented-tab ${saveTargetDraft === 'cloud' ? 'active' : ''}`}
                   onClick={() => setSaveTargetDraft('cloud')}
+                  style={{ flex: 1, justifyContent: 'center' }}
                 >
                   <Cloud size={14} />
                   <span>Cloud Drive</span>
                 </button>
               </div>
+
+              {saveTargetDraft === 'local' && supportsDirectoryPicker() && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '4px 2px 0',
+                    minWidth: 0,
+                  }}
+                >
+                  <FolderOpen size={15} color="#64748b" style={{ flexShrink: 0 }} />
+                  <span
+                    title={saveDirHandle?.name}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: 12.5,
+                      color: saveDirHandle ? '#0f172a' : '#64748b',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {saveDirHandle ? saveDirHandle.name : 'ค่าเริ่มต้น (ในแอป)'}
+                  </span>
+                  {saveDirHandle && (
+                    <button
+                      type="button"
+                      className="sa-link-btn"
+                      onClick={() => void resetSaveFolder()}
+                      style={{ color: '#64748b' }}
+                    >
+                      ล้าง
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="sa-link-btn"
+                    onClick={() => void chooseSaveFolder()}
+                    disabled={saveFolderBusy}
+                  >
+                    {saveFolderBusy ? 'กำลังเปิด...' : saveDirHandle ? 'เปลี่ยนโฟลเดอร์' : 'เลือกโฟลเดอร์'}
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div style={{ fontSize: 12, color: '#64748b' }}>
-              หลังจากบันทึกครั้งแรกแล้ว ระบบจะเปิดการบันทึกอัตโนมัติ (Auto-Save) ให้อัตโนมัติ
-            </div>
+            {(saveModalError || saveDirError) && (
+              <div className="sa-error" role="alert">
+                {saveModalError || saveDirError}
+              </div>
+            )}
+            {saveTargetDraft === 'local' && !supportsDirectoryPicker() && (
+              <div style={{ fontSize: 11.5, color: '#94a3b8', lineHeight: 1.45 }}>
+                เบราว์เซอร์นี้บันทึกใน Local Workspace ของแอป
+              </div>
+            )}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" onClick={() => setShowSaveModal(false)}>
+              <button type="button" onClick={() => setShowSaveModal(false)} disabled={saveBusy}>
                 ยกเลิก
               </button>
               <button
                 type="button"
                 className="primary"
+                disabled={saveBusy}
                 onClick={async () => {
-                  const finalTitle = saveNameDraft.trim() || activeDoc.title || 'Untitled Label';
-                  if (saveModalMode === 'saveAs') {
-                    const rand = Math.random().toString(36).slice(2, 6);
-                    const clonedDoc: LabelDocument = {
-                      ...structuredClone(activeDoc),
-                      id: `work-${Date.now()}-${rand}`,
-                      revision: 1,
-                      title: finalTitle,
-                    };
-                    const okCloud = await tryPersistCloudLabel(clonedDoc);
+                  setSaveModalError(null);
+                  setSaveBusy(true);
+                  try {
+                    const finalTitle = saveNameDraft.trim() || activeDoc.title || 'Untitled Label';
+                    const targetSrc = saveTargetDraft;
+                    if (saveModalMode === 'saveAs') {
+                      const rand = Math.random().toString(36).slice(2, 6);
+                      const clonedDoc: LabelDocument = {
+                        ...structuredClone(activeDoc),
+                        id: `work-${Date.now()}-${rand}`,
+                        revision: 1,
+                        title: finalTitle,
+                      };
+                      if (targetSrc === 'local' && saveDirHandle) {
+                        await queueFolderWrite(saveDirHandle, clonedDoc, finalTitle, true);
+                        setSaveDirError(null);
+                      }
+                      const okCloud = await tryPersistCloudLabel(clonedDoc);
+                      if (!okCloud) {
+                        setShowSaveModal(false);
+                        return;
+                      }
+                      const nextState = await loadDocument(clonedDoc);
+                      setDocState(nextState);
+                      setSelectedId(null);
+                      setPendingProposal(null);
+                      setIsSavedFile(true);
+                      setHasUnsavedChanges(false);
+                      setSaveLocation(targetSrc);
+                      syncRecentDoc(nextState.document, targetSrc, {
+                        author: authorName.trim() || 'Operator',
+                        source: 'manual',
+                        summary: `บันทึกเป็นไฟล์ใหม่ (Save As → ${targetSrc === 'cloud' ? 'Cloud Drive' : saveDirHandle ? `Local · ${saveDirHandle.name}` : 'Local Workspace'})`,
+                      }, { isDraft: false });
+                      setShowSaveModal(false);
+                      return;
+                    }
+
+                    let updatedDoc = activeDoc;
+                    if (finalTitle !== activeDoc.title) {
+                      const updatedState = await executeCommands([{ op: 'setTitle', title: finalTitle }]);
+                      setDocState(updatedState);
+                      updatedDoc = updatedState.document;
+                    }
+                    if (targetSrc === 'local' && saveDirHandle) {
+                      // Write to disk first so a permission/write error never creates a stray revision.
+                      const preparedDoc: LabelDocument = {
+                        ...updatedDoc,
+                        revision: Math.max(1, (updatedDoc.revision || 0) + 1),
+                      };
+                      await queueFolderWrite(saveDirHandle, preparedDoc, finalTitle, true);
+                      setSaveDirError(null);
+                    }
+                    const checkpointDoc = await createCheckpoint(
+                      {
+                        author: authorName.trim() || 'Operator',
+                        source: 'manual',
+                        summary: `บันทึกไฟล์ใหม่ (${targetSrc === 'cloud' ? 'Cloud Drive' : saveDirHandle ? `Local · ${saveDirHandle.name}` : 'Local Workspace'})`,
+                      },
+                      { source: targetSrc, isDraft: false },
+                    );
+                    const okCloud = await tryPersistCloudLabel(checkpointDoc);
                     if (!okCloud) {
                       setShowSaveModal(false);
                       return;
                     }
-                    const nextState = await loadDocument(clonedDoc);
-                    setDocState(nextState);
-                    setSelectedId(null);
-                    setPendingProposal(null);
                     setIsSavedFile(true);
                     setHasUnsavedChanges(false);
-                    const targetSrc = studioSession?.mode === 'account' ? 'cloud' : saveTargetDraft;
                     setSaveLocation(targetSrc);
-                    syncRecentDoc(nextState.document, targetSrc, {
-                      author: authorName.trim() || 'Operator',
-                      source: 'manual',
-                      summary: `บันทึกเป็นไฟล์ใหม่ (Save As → ${targetSrc === 'cloud' ? 'Cloud Drive' : 'Local Workspace'})`,
-                    }, { isDraft: false });
                     setShowSaveModal(false);
-                    return;
+                  } catch (err) {
+                    setSaveModalError(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setSaveBusy(false);
                   }
-                  let nextDoc = activeDoc;
-                  if (finalTitle !== activeDoc.title) {
-                    const updatedState = await executeCommands([{ op: 'setTitle', title: finalTitle }]);
-                    setDocState(updatedState);
-                    nextDoc = updatedState.document;
-                  }
-                  const okCloud = await tryPersistCloudLabel(nextDoc);
-                  if (!okCloud) {
-                    setShowSaveModal(false);
-                    return;
-                  }
-                  setIsSavedFile(true);
-                  setHasUnsavedChanges(false);
-                  const targetSrc = studioSession?.mode === 'account' ? 'cloud' : saveTargetDraft;
-                  setSaveLocation(targetSrc);
-                  syncRecentDoc(nextDoc, targetSrc, {
-                    author: authorName.trim() || 'Operator',
-                    source: 'manual',
-                    summary: `บันทึกไฟล์ใหม่ (${targetSrc === 'cloud' ? 'Cloud Drive' : 'Local Workspace'})`,
-                  }, { isDraft: false });
-                  setShowSaveModal(false);
                 }}
               >
-                <Save size={14} />
-                <span>{saveModalMode === 'saveAs' ? 'บันทึกเป็นไฟล์ใหม่' : 'บันทึกไฟล์'}</span>
+                <span>บันทึก</span>
               </button>
             </div>
           </div>
@@ -2354,10 +2936,38 @@ export const App: React.FC = () => {
       )}
 
       {pendingLeaveTarget && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="ยังไม่ได้บันทึกฉลาก">
-          <div className="modal-card" style={{ maxWidth: 440 }}>
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="ยังไม่ได้บันทึกฉลาก"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setPendingLeaveTarget(null);
+          }}
+        >
+          <div className="modal-card" style={{ maxWidth: 420 }}>
             <div className="modal-head">
-              <h2>ยังไม่ได้บันทึกฉลากนี้</h2>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 9,
+                    background: '#fef3c7',
+                    color: '#d97706',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: 15,
+                    fontWeight: 700,
+                    flexShrink: 0,
+                  }}
+                  aria-hidden="true"
+                >
+                  !
+                </span>
+                <h2>ยังไม่ได้บันทึกฉลากนี้</h2>
+              </div>
               <button
                 type="button"
                 className="icon-btn"
@@ -2367,13 +2977,13 @@ export const App: React.FC = () => {
                 <X size={16} />
               </button>
             </div>
-            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <p style={{ margin: 0, fontSize: 13, color: '#334155', lineHeight: 1.55 }}>
-                ฉลาก <strong>{activeDoc.title || 'Untitled Label'}</strong> มีการแก้ไขที่ยังไม่ได้บันทึก
-                ต้องการบันทึกเป็น Draft ไว้เปิดดูภายหลัง บันทึกเป็นไฟล์ หรือออกโดยไม่บันทึก?
+            <div className="modal-body">
+              <p style={{ margin: 0, fontSize: 13.5, color: '#475569', lineHeight: 1.6 }}>
+                ฉลาก <strong style={{ color: '#0f172a' }}>{activeDoc.title || 'Untitled Label'}</strong> จะถูกเก็บเป็น{' '}
+                <strong style={{ color: '#0f172a' }}>Draft</strong> ให้อัตโนมัติเมื่อออก (ลบอัตโนมัติหากไม่ได้เปิดทำต่อเกิน 30 วัน)
               </p>
             </div>
-            <div className="modal-foot" style={{ flexWrap: 'wrap', gap: 8 }}>
+            <div className="modal-foot" style={{ justifyContent: 'flex-end', gap: 8 }}>
               <button
                 type="button"
                 onClick={() => setPendingLeaveTarget(null)}
@@ -2382,47 +2992,30 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
-                style={{ color: '#b91c1c', borderColor: '#fecaca', background: '#fef2f2' }}
-                onClick={() => {
-                  const target = pendingLeaveTarget;
-                  setHasUnsavedChanges(false);
-                  setPendingLeaveTarget(null);
-                  runSmoothTransition(() => {
-                    setStartNav(target);
-                    setShowStartScreen(true);
-                  }, 'back');
-                }}
-              >
-                ออกโดยไม่บันทึก
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPendingLeaveTarget(null);
-                  setSaveNameDraft(activeDoc.title || 'Untitled Label');
-                  setSaveTargetDraft(saveLocation);
-                  setSaveModalMode('save');
-                  setShowSaveModal(true);
-                }}
-              >
-                <Save size={14} />
-                <span>บันทึกไฟล์...</span>
-              </button>
-              <button
-                type="button"
                 className="primary"
-                onClick={() => {
+                onClick={async () => {
                   const target = pendingLeaveTarget;
-                  syncRecentDoc(
-                    activeDoc,
-                    'local',
-                    {
-                      author: authorName.trim() || 'Operator',
-                      source: 'manual',
-                      summary: 'บันทึกเป็น Draft ก่อนออกจากหน้าออกแบบ',
-                    },
-                    { isDraft: true },
-                  );
+                  try {
+                    const doc = await createCheckpoint(
+                      {
+                        author: authorName.trim() || 'Operator',
+                        source: 'manual',
+                        summary: 'บันทึกเป็น Draft ก่อนออกจากหน้าออกแบบ',
+                      },
+                      { source: 'local', isDraft: true },
+                    );
+                    if (saveDirHandle) {
+                      try {
+                        await queueFolderWrite(saveDirHandle, doc, doc.title, true);
+                        setSaveDirError(null);
+                      } catch (err) {
+                        setErrorBanner(err instanceof Error ? err.message : String(err));
+                      }
+                    }
+                  } catch (err) {
+                    setErrorBanner(err instanceof Error ? err.message : String(err));
+                    return;
+                  }
                   setHasUnsavedChanges(false);
                   setPendingLeaveTarget(null);
                   runSmoothTransition(() => {
@@ -2431,7 +3024,7 @@ export const App: React.FC = () => {
                   }, 'back');
                 }}
               >
-                บันทึกเป็น Draft แล้วออก
+                เก็บเป็น Draft แล้วออก
               </button>
             </div>
           </div>
@@ -2450,6 +3043,158 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      {contextMenu && activeDoc && (() => {
+        const mod = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+        const target = contextMenu.objectId
+          ? activeDoc.objects.find((o) => o.id === contextMenu.objectId) ?? null
+          : null;
+        const targetIndex = target ? activeDoc.objects.findIndex((o) => o.id === target.id) : -1;
+
+        const items: ContextMenuItem[] = target
+          ? [
+              {
+                id: 'cut',
+                label: 'Cut',
+                icon: <Scissors size={14} />,
+                shortcut: `${mod}X`,
+                disabled: Boolean(target.locked),
+                onSelect: () => cutObject(target),
+              },
+              {
+                id: 'copy',
+                label: 'Copy',
+                icon: <Copy size={14} />,
+                shortcut: `${mod}C`,
+                onSelect: () => copyObject(target),
+              },
+              {
+                id: 'paste',
+                label: 'Paste',
+                icon: <ClipboardPaste size={14} />,
+                shortcut: `${mod}V`,
+                disabled: !clipboardObj,
+                onSelect: () => pasteClipboard(),
+              },
+              {
+                id: 'duplicate',
+                label: 'Duplicate',
+                icon: <CopyPlus size={14} />,
+                shortcut: `${mod}D`,
+                onSelect: () => duplicateSelected(target),
+              },
+              {
+                id: 'front',
+                label: 'Bring to Front',
+                icon: <ArrowUpToLine size={14} />,
+                disabled: targetIndex >= activeDoc.objects.length - 1,
+                dividerBefore: true,
+                onSelect: () => bringObjectToFront(target),
+              },
+              {
+                id: 'back',
+                label: 'Send to Back',
+                icon: <ArrowDownToLine size={14} />,
+                disabled: targetIndex <= 0,
+                onSelect: () => sendObjectToBack(target),
+              },
+              {
+                id: 'center-x',
+                label: 'Center Horizontally',
+                icon: <AlignCenterHorizontal size={14} />,
+                disabled: Boolean(target.locked),
+                onSelect: () =>
+                  commit([
+                    {
+                      op: 'update',
+                      id: target.id,
+                      changes: { x: Math.max(0, Number(((activeDoc.width - target.width) / 2).toFixed(2))) },
+                    },
+                  ]),
+              },
+              {
+                id: 'center-y',
+                label: 'Center Vertically',
+                icon: <AlignCenterVertical size={14} />,
+                disabled: Boolean(target.locked),
+                onSelect: () =>
+                  commit([
+                    {
+                      op: 'update',
+                      id: target.id,
+                      changes: { y: Math.max(0, Number(((activeDoc.height - target.height) / 2).toFixed(2))) },
+                    },
+                  ]),
+              },
+              {
+                id: 'lock',
+                label: target.locked ? 'Unlock' : 'Lock',
+                icon: target.locked ? <Unlock size={14} /> : <Lock size={14} />,
+                dividerBefore: true,
+                onSelect: () =>
+                  commit([
+                    {
+                      op: 'update',
+                      id: target.id,
+                      changes: { locked: !target.locked },
+                    },
+                  ]),
+              },
+              {
+                id: 'properties',
+                label: 'Properties',
+                icon: <SlidersHorizontal size={14} />,
+                onSelect: () => {
+                  setSelectedId(target.id);
+                  setPropertiesOpen(true);
+                },
+              },
+              {
+                id: 'delete',
+                label: 'Delete',
+                icon: <Trash2 size={14} />,
+                shortcut: 'Del',
+                danger: true,
+                disabled: Boolean(target.locked),
+                dividerBefore: true,
+                onSelect: () => setPendingDelete(target),
+              },
+            ]
+          : [
+              {
+                id: 'paste-here',
+                label: 'Paste',
+                icon: <ClipboardPaste size={14} />,
+                shortcut: `${mod}V`,
+                disabled: !clipboardObj,
+                onSelect: () =>
+                  pasteClipboard(
+                    typeof contextMenu.mmX === 'number' && typeof contextMenu.mmY === 'number'
+                      ? { x: contextMenu.mmX, y: contextMenu.mmY }
+                      : undefined
+                  ),
+              },
+              {
+                id: 'doc-properties',
+                label: 'Document Properties',
+                icon: <SlidersHorizontal size={14} />,
+                dividerBefore: true,
+                onSelect: () => {
+                  setSelectedId(null);
+                  setPropertiesOpen(true);
+                },
+              },
+            ];
+
+        return (
+          <ContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            items={items}
+            onClose={() => setContextMenu(null)}
+          />
+        );
+      })()}
 
       {showAuthModal && (
         <AuthModal
